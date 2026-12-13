@@ -1,0 +1,13 @@
+{
+  "identifier": "main",
+  "description": "本机 AlphaDrop 窗口与文件夹选择器",
+  "windows": [
+    "main", "viewer"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-destroy",
+    "core:window:allow-set-theme",
+    "dialog:allow-open"
+  ]
+}

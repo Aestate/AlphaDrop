@@ -1,0 +1,40 @@
+[package]
+name = "alphadrop"
+version = "1.6.1"
+edition = "2021"
+description = "Sony Alpha verified media importer"
+authors = ["AlphaDrop"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+blake3 = { version = "1", features = ["pure"] }
+kamadak-exif = "0.6"
+quick-xml = "0.37"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+base64 = "0.22"
+tempfile = "3"
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_System_SystemInformation", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_DataExchange",
+    "Win32_System_Memory", "Win32_UI_WindowsAndMessaging",
+    "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation",
+    "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"
+] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true

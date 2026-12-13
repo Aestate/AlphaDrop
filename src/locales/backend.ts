@@ -1,0 +1,277 @@
+// Match command diagnostics without modifying the original history or file paths.
+export const backend = {
+  此操作仅支持本机固定磁盘上的文件: "Choose a file on a local fixed drive.",
+  此窗口无法操作照片: "Open the photo in the library or viewer.",
+  此窗口无法配置外部修图程序: "Choose an editor in Settings.",
+  此磁盘已禁用回收站: "The Recycle Bin is disabled for this drive.",
+  导出目录中存在过多同名文件:
+    "Too many matching file names. Choose another folder.",
+  复制清单缺少当前照片: "Select the current photo to copy it.",
+  "该格式不支持 JPG 导出": "This format cannot be exported as JPG.",
+  "回收清单已变化，请重新确认": "Your selection changed. Review it again.",
+  "回收确认已过期，请重新确认":
+    "The confirmation expired. Review the files again.",
+  回收已取消: "Move to Recycle Bin cancelled.",
+  "仅 Windows 支持此文件操作": "This file action requires Windows.",
+  "仅 Windows 支持回收站操作": "The Recycle Bin requires Windows.",
+  "仅 Windows 支持外部修图程序": "External editors require Windows.",
+  仅支持清单内的普通文件: "Select a file in the current list.",
+  "来源已离线或文件已变化，请刷新":
+    "The source is offline or the file changed. Refresh and try again.",
+  "路径过长，Windows 回收站无法安全处理":
+    "The path is too long for the Windows Recycle Bin.",
+  "配对文件必须在待废片选择内，且只能选择一次":
+    "Select each rejected pair only once.",
+  请从当前图库选择待废照片: "Select rejected photos in the current library.",
+  请先配置外部修图程序: "Choose a photo editor first.",
+  请先选择要导出的照片: "Select photos to export.",
+  请选择绝对路径作为导出目录: "Choose a full path for the export folder.",
+  "请选择现有的 Windows .exe 程序": "Choose an existing Windows .exe file.",
+  请在图库中确认待废片回收:
+    "Confirm in the library to move rejected photos to the Recycle Bin.",
+  "图库已更新，请重新确认回收":
+    "The library changed. Review your selection again.",
+  外部修图程序仅支持照片: "External editors are available for photos only.",
+  "未找到此修图程序，请重新选择": "Editor unavailable. Choose another app.",
+  文件路径必须是绝对路径: "Choose a full file path.",
+  "文件已变化，请刷新图库": "The file changed. Refresh the library.",
+  文件已受保护: "The file is protected.",
+  "无法打开 Windows 剪贴板：{e}": "Could not access the Windows clipboard. {e}",
+  "无法打开文件，请检查 Windows 默认应用":
+    "Check the Windows default app for this file type.",
+  无法分配文件剪贴板: "Could not prepare the files for copying.",
+  "无法启动外部修图程序：{e}": "Could not open the external editor. {e}",
+  "无法确认本机磁盘的回收站：{e}":
+    "Could not verify the Recycle Bin on this drive. {e}",
+  "无法在资源管理器中定位文件：{e}": "Could not show the file in Explorer. {e}",
+  "无效的 JPG 导出尺寸或质量": "Choose a supported JPG size and quality.",
+  无效的本地盘符: "Invalid local drive.",
+  无效的卷标识: "Invalid drive identifier.",
+  无效的修图程序目录: "Invalid editor folder.",
+  修图程序缺少名称: "Editor name missing.",
+  "修图程序文件已更改，请在设置中重新选择":
+    "The editor changed. Choose it again in Settings.",
+  "已有同名路径的修图程序，请先移除旧配置":
+    "Remove the previous editor entry first.",
+  "找不到 Windows 资源管理器": "File Explorer is unavailable.",
+  找不到可复制的文件: "No files to copy.",
+  找不到可复制文件的窗口: "No window available for copying.",
+  照片不在此查看器的来源清单内: "This photo is no longer in the viewer.",
+  照片不在当前来源清单内: "This photo is no longer in the source list.",
+  照片不在当前图库清单内: "This photo is no longer in the library.",
+  "JPG 导出已取消": "JPG export cancelled.",
+  "RAW 与 JPG 选项和当前图库配对不一致，请刷新图库":
+    "The RAW and JPG pair changed. Refresh the library.",
+  "Windows 策略已禁用回收站": "The Recycle Bin is disabled by Windows policy.",
+  "Windows 回收站未完成此组文件的回收：{e}":
+    "Windows could not move this entire group to the Recycle Bin. {e}",
+  "Windows 未确认所有文件已进入回收站，请刷新图库核对":
+    "Refresh the library to check which files moved to the Recycle Bin.",
+  "Windows Shell 不支持此文件路径": "Windows cannot open this path.",
+  照片来源必须是普通文件: "Choose a regular photo file.",
+  "JPEG 文件超过 64 MiB 导出上限": "JPEG exceeds the 64 MiB export limit.",
+  "ARW 文件超过 512 MiB 导出上限": "ARW exceeds the 512 MiB export limit.",
+  "JPEG 尺寸超过导出上限": "JPEG dimensions exceed the export limit.",
+  "暂不支持该 JPEG 颜色格式": "Unsupported JPEG color format.",
+  "大型渐进式或无损 JPEG 暂不支持导出":
+    "Cannot export large progressive or lossless JPEGs.",
+  "JPEG 像素数据无效": "Invalid JPEG pixel data.",
+  "无法登记 Windows 剪贴板复制格式": "Could not register the clipboard format.",
+  不能从图库清理来源卡或导入目录中的文件:
+    "Source files cannot be removed from the library.",
+  我的照片: "My Photos",
+  上一项任务仍在进行: "Another task is still running",
+  无效的设置目录: "Invalid settings folder",
+  "请检查预设名称、目标绝对路径及日期模板":
+    "Check the preset name, absolute destination path and folder format",
+  请选择盘符下的文件夹: "Choose a folder inside a drive",
+  "保存位置不可用，请选择其他文件夹":
+    "This location is unavailable. Choose another folder.",
+  同一来源重复选择: "This source is already selected",
+  "来源已断开，请刷新": "Source disconnected. Refresh to continue.",
+  扫描已取消: "Scan cancelled",
+  "预览已过期，请重新扫描": "Preview expired. Scan again.",
+  无可用内嵌预览: "No embedded preview available",
+  "图库已更新，请刷新": "Library updated. Refresh to continue.",
+  找不到图库预设: "Library preset not found",
+  请在设置中选择图库文件夹: "Choose a library folder in Settings",
+  无效照片名: "Invalid photo name",
+  图库已切换: "Library changed",
+  请选择需要删除副本的卡: "Choose which cards to clean up",
+  只能补删上次保留的只读文件:
+    "Choose protected files kept during your last import",
+  单独补删需要已归档的文件: "Only archived files can be deleted separately",
+  请选择要导入的日期: "Select dates to import",
+  清理卡不在本次计划中: "This card is not part of the import plan",
+  "历史记录未能更新：{e}": "Could not update history. {e}",
+  请选择要补删的文件: "Select files to delete",
+  "补删范围已变化，请重新选择":
+    "The list of files has changed. Select them again.",
+  目标目录尚未创建: "Destination folder does not exist yet",
+  找不到系统目录: "System folder not found",
+  本地目录模式不访问设备: "Device access is disabled in local folder mode",
+  卷已离线: "Drive offline",
+  "AlphaDrop 无法启动": "AlphaDrop could not start",
+  未选择照片: "No photo selected",
+  "AlphaDrop · 照片查看器": "AlphaDrop · Photo Viewer",
+  此文件没有可用预览: "No preview available for this file",
+  仅支持编辑图库文件: "Only files in the library can be edited",
+  "照片已更改，请刷新图库": "Photo changed. Refresh the library.",
+  "无效的旋转角度、星级或标签": "Invalid rotation, rating or tag",
+  无法保存未知属性: "Unknown property. Changes were not saved.",
+  "请检查选择、星级和标签": "Check the selection, rating and tag",
+  仅支持照片: "Only photos are supported",
+  "文件已变更，请刷新图库": "File changed. Refresh the library.",
+  "清单已变化，请刷新": "List changed. Refresh to continue.",
+  文件不在当前来源清单内: "File is not in the current source list",
+  来源已离线: "Source offline",
+  没有可用原图: "No original available",
+  "仅 Windows 支持系统 RAW 解码": "System RAW decoding requires Windows",
+  未找到视频: "Video not found",
+  "视频已移动，请刷新": "Video moved. Refresh to continue.",
+  "无法播放，请检查默认视频播放器":
+    "Cannot play video. Check your default player.",
+  "仅支持 Windows": "Windows only",
+  请选择文件夹: "Choose a folder",
+  "本地 · {value}": "Local · {value}",
+  "仅允许安全弹出已识别的可移动卷；本地目录不可弹出":
+    "Only recognized removable drives can be ejected",
+  弹出目标必须是完整盘符根目录: "Eject requires a drive root",
+  卷标识与盘符不匹配: "Drive ID does not match the drive letter",
+  无效卷标识: "Invalid drive ID",
+  "Sony 存储卡": "Sony memory card",
+  "目标当前不是可移动卷，未执行弹出":
+    "Drive is not removable. Eject cancelled.",
+  "无法重新核对卷身份，未执行弹出":
+    "Could not verify drive identity. Eject cancelled.",
+  "盘符上的存储卡已更换，未执行弹出；请刷新设备":
+    "The card has changed. Eject cancelled. Refresh devices.",
+  "找不到 Windows 系统目录": "Windows system folder not found",
+  "Windows Shell 拒绝弹出 ({status})；请关闭占用卡的程序后重试":
+    "Windows blocked ejection ({status}). Close apps using the card and try again.",
+  "Windows Shell 弹出请求超时；不能确认安全拔出":
+    "Eject timed out. Safe removal is not confirmed.",
+  "已请求 Windows 安全弹出，但卷仍可访问；未确认安全移除，请检查系统提示和占用程序":
+    "The drive is still mounted. Wait for Windows to confirm safe removal and close apps using the drive.",
+  "安全弹出仅支持 Windows": "Safe eject requires Windows",
+  已取消: "Cancelled",
+  路径含有相对跳转: "Relative path traversal is not allowed",
+  "拒绝链接或重解析点: {value}": "Link or reparse point rejected — {value}",
+  无效根目录: "Invalid root folder",
+  "非法文件名: {name}": "Invalid file name — {name}",
+  "Windows 保留文件名": "Reserved Windows file name",
+  来源卡目录不存在: "Source folder not found",
+  图库与来源卡不得重叠或互相嵌套:
+    "The library and source folders must not overlap or contain one another",
+  来源卡目录重复或互相嵌套:
+    "Source folders must be distinct and cannot be nested",
+  "来源卡 ID 重复": "Duplicate card ID",
+  来源卡未授权: "Unauthorized source card",
+  来源文件越过卡目录: "Source file is outside the card folder",
+  来源名称与路径不一致: "Source name does not match its path",
+  来源文件已变化或不是普通文件: "Source changed or is not a regular file",
+  仅允许普通文件: "Only regular files are allowed",
+  "无法修改只读属性，请检查介质写保护或文件占用：{e}":
+    "Could not change protection. Check write protection and close apps using the file. {e}",
+  "文件已变化，请刷新后重试": "File changed. Refresh and try again.",
+  文件只读属性未能更新: "Could not change file protection",
+  未知或空目录模板: "Unknown or empty folder format",
+  目标目录无效: "Invalid destination folder",
+  未知媒体类型: "Unknown media type",
+  无法分配目标名称: "Could not assign a destination name",
+  删除前来源身份变化: "Source identity changed before deletion",
+  待校验文件大小已变化: "File size changed before verification",
+  哈希读取期间文件大小已变化: "File size changed while hashing",
+  "卡含链接或重解析点，保留索引":
+    "Index kept because the card contains a link or reparse point",
+  "卡仍有媒体或未知文件，保留索引":
+    "Index kept because the card still contains media or unknown files",
+  "索引含保护文件，保留索引": "Index kept because it contains protected files",
+  "卡含未知条目，保留索引":
+    "Index kept because the card contains unknown entries",
+  归档目录无效: "Invalid archive folder",
+  "索引归档核验失败，已保留来源；归档位置 {value}":
+    "Index verification failed. Sources kept. Archive — {value}",
+  "归档后卡目录已变化，保留索引":
+    "Index kept because the card folder changed after archiving",
+  "归档后索引文件集合已变化，保留索引":
+    "Index kept because its file list changed after archiving",
+  "索引归档已变化，停止清理": "Index archive changed. Cleanup stopped.",
+  "索引来源已变化，停止清理": "Source index changed. Cleanup stopped.",
+  清理卡未授权: "Card not authorized for cleanup",
+  导入计划结构无效: "Invalid import plan",
+  目标越界或重复: "Destination is outside the library or duplicated",
+  目标名无效: "Invalid destination name",
+  计划包含重复来源: "Duplicate source in import plan",
+  "确认后来源文件已变化，请重新扫描":
+    "Source changed after confirmation. Scan again.",
+  来源已变化: "Source changed",
+  既有来源内容发生变化: "Existing source content changed",
+  既有目标内容发生变化: "Existing destination content changed",
+  "计划后目标出现文件，请重新扫描；未覆盖":
+    "A file appeared at the destination. Nothing was overwritten. Scan again.",
+  无目标父目录: "Missing destination parent folder",
+  复制期间来源变化: "Source changed during copy",
+  来源与确认计划的哈希不一致: "Source hash differs from the confirmed plan",
+  "目标独立回读校验失败，保留全部来源":
+    "Destination readback verification failed. All sources kept.",
+  "正式目标已改变，停止清理": "Destination changed. Cleanup stopped.",
+  删除前来源身份已变化: "Source identity changed before deletion",
+  "独立来源哈希不匹配，停止清理": "Source hash mismatch. Cleanup stopped.",
+  "若相机回放异常，请在机内修复影像数据库。":
+    "If camera playback fails, repair the image database in the camera.",
+  "AVF_INFO 已逐件归档并回读后清理；归档: {value}":
+    "AVF_INFO backed up, verified and removed. Archive — {value}",
+  "不扫描链接目录: {value}": "Linked folder not scanned — {value}",
+  已取消扫描: "Scan cancelled",
+  "来源目录不可用: {e}": "Source folder unavailable. {e}",
+  来源必须为普通目录: "Source must be a regular folder",
+  原片来源必须是普通文件: "Original must be a regular file",
+  "JPEG 文件超过 64 MiB 原片读取上限":
+    "JPEG exceeds the 64 MiB limit for originals",
+  "JPEG 文件大小在读取期间发生变化": "JPEG size changed while reading",
+  该格式没有原尺寸预览: "No full-size preview for this format",
+  "ARW 文件超过 512 MiB 内嵌预览搜索上限":
+    "ARW exceeds the 512 MiB preview search limit",
+  "ARW 中没有可用的内嵌 JPEG": "No embedded JPEG available in this ARW",
+  "JPEG 缺少尺寸信息": "JPEG dimensions missing",
+  "JPEG 尺寸超过原片查看上限": "JPEG exceeds the original image size limit",
+  "ARW 中的内嵌 JPEG 候选数量异常":
+    "Unexpected number of embedded JPEGs in ARW",
+  该格式暂不支持安全缩略图: "No safe thumbnail for this format",
+  缩略图来源必须是普通文件: "Thumbnail source must be a regular file",
+  "RAW 有界前缀中未找到可用 JPEG 预览":
+    "No usable JPEG preview found in the RAW header",
+  "JPEG 尺寸超过安全上限": "JPEG exceeds the safe size limit",
+  "暂不支持该 JPEG 颜色格式的缩略图":
+    "Unsupported JPEG color format for thumbnails",
+  "大型渐进式或无损 JPEG 暂不生成缩略图":
+    "No thumbnails for large progressive or lossless JPEGs",
+  "JPEG 解码后缺少尺寸": "Decoded JPEG dimensions missing",
+  "JPEG RGB 缓冲区尺寸无效": "Invalid JPEG RGB buffer size",
+  "JPEG 灰度缓冲区尺寸无效": "Invalid JPEG grayscale buffer size",
+  缓存目录不可用: "Thumbnail cache folder unavailable",
+  此系统无法生成视频缩略图: "Video thumbnails are unavailable on this system",
+  视频缩略图需要本地文件路径: "Video thumbnails require a local file",
+  视频文件路径无效: "Invalid video path",
+  "无法生成视频缩略图，{error}": "Video thumbnail unavailable. {error}",
+  视频流中没有可用画面: "No usable frames in this video stream",
+  视频解码器输出了不支持的像素格式: "Unsupported video pixel format",
+  视频解码器未能读取画面: "Video frame could not be read",
+  视频画面尺寸超出缩略图解码范围: "Video dimensions exceed thumbnail limits",
+  视频画面缓冲区无效: "Invalid video frame buffer",
+  "ARW 文件超过 512 MiB RAW 解码上限":
+    "ARW exceeds the 512 MiB RAW decoding limit",
+  图片路径含空字符: "Image path contains a null character",
+  "WIC COM 初始化失败：{e}": "WIC COM initialization failed. {e}",
+  "WIC 解码器返回了意外的图片格式": "Unexpected image format from WIC",
+  "WIC 帧尺寸超过原片查看上限":
+    "WIC frame exceeds the original image size limit",
+  "WIC 解码失败：{e}": "WIC decoding failed. {e}",
+  "WIC 未创建 JPEG 帧": "WIC did not create a JPEG frame",
+  "WIC JPEG 编码器未接受 BGR 像素": "WIC JPEG encoder rejected BGR pixels",
+  "WIC 未生成 JPEG 数据": "WIC returned no JPEG data",
+  "WIC JPEG 缓冲区读取不完整": "Incomplete WIC JPEG buffer",
+  "WIC JPEG 超过 64 MiB 原片查看上限":
+    "WIC JPEG exceeds the 64 MiB limit for originals",
+} as const;

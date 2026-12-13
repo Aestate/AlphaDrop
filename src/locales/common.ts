@@ -1,0 +1,25 @@
+export const common = {
+  准备导入: "Preparing import",
+  语言: "Language",
+  跟随系统: "System",
+  语言偏好未能保存: "Could not save the language preference",
+  读取设置失败: "Could not load settings",
+  重试: "Retry",
+  关闭提示: "Dismiss message",
+  扫描中: "Scanning",
+  复制中: "Copying",
+  校验中: "Verifying",
+  清理中: "Cleaning up",
+  完成: "Done",
+  已完成: "Completed",
+  失败: "Failed",
+  "未记录完成（可能中断）": "Incomplete",
+  选择本地目录: "Choose a local folder",
+  历史目录: "Previous folder",
+  "清单不可用，请刷新": "List unavailable. Refresh to continue.",
+  "来源已变化，请重新确认": "Source changed. Confirm again.",
+  "请保留当前预设并确认原目录，重新关联不会移动文件":
+    "Keep the current preset and confirm the original folder. Relinking does not move files.",
+  "请在 AlphaDrop 桌面应用中使用此功能":
+    "Open the AlphaDrop desktop app to use this feature",
+} as const;
