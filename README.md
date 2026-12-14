@@ -1,5 +1,7 @@
 # AlphaDrop
 
+**简体中文** · [English](README.en.md)
+
 **给索尼相机用户的 Windows 照片和视频导入工具。** 从双卡导入、按拍摄日期归档，到挑片、打星、导出小图，都可以在本机完成。
 
 Windows 10 / 11 x64 · 简体中文 / English · 便携版 / 安装版
