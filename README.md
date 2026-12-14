@@ -6,6 +6,10 @@
 
 Windows 10 / 11 x64 · 简体中文 / English · 便携版 / 安装版
 
+[下载 Windows 版](https://github.com/Aestate/AlphaDrop/releases/latest) · [使用指南](docs/guide.md) · [MIT 许可证](LICENSE)
+
+![AlphaDrop 图库，可按导入批次和拍摄日期浏览 RAW 与 JPG](docs/images/gallery.png)
+
 ## 为什么做 AlphaDrop
 
 AlphaDrop 源于索尼 **α7R V（A7RV / ILCE-7RM5）** 的双卡导入需求。最初的目标是替代索尼 [PlayMemories Home](https://helpguide.sony.net/dsc/1210/v1/zh-cn/contents/08/02/01/01.html) 里两个很实用的功能——把影像导进电脑，再按拍摄日期找到它们。用双卡拍摄时，收工后还得核对两张卡、找齐 RAW 和 JPG，确认视频也拷完了，才敢清卡。
@@ -46,5 +50,9 @@ AlphaDrop 把这几步放在同一个窗口里。导入前能看到每个文件�
 ## 参与开发
 
 使用 Tauri 2、Rust、React 和 TypeScript。参见[构建与测试](CONTRIBUTING.md)和 [Windows 打包](packaging/README.md)。反馈问题时请隐去照片、定位、用户名和私人路径。
+
+## 许可证与 AI 辅助开发
+
+AlphaDrop 采用 [MIT 许可证](LICENSE)。本项目使用 AI 辅助编写代码、测试和文档，功能设计与发布决策由维护者负责。第三方组件沿用各自的许可，图标见 [Lucide 许可](src-tauri/icons/LUCIDE-LICENSE.txt)。
 
 AlphaDrop 是独立开发的项目，与索尼无隶属关系。Sony、Alpha 和 PlayMemories Home 等名称归各自权利人所有。

@@ -6,6 +6,10 @@
 
 Windows 10 / 11 x64 · English and Simplified Chinese · Portable app or installer
 
+[Download for Windows](https://github.com/Aestate/AlphaDrop/releases/latest) · [User guide (Chinese)](docs/guide.md) · [MIT License](LICENSE)
+
+![AlphaDrop library with RAW and JPG files grouped by date and import batch (Chinese interface)](docs/images/gallery.png)
+
 ## Why AlphaDrop?
 
 AlphaDrop grew out of a dual-card workflow on the **Sony α7R V (A7RV / ILCE-7RM5)**. The aim was to replace two everyday features of Sony’s [PlayMemories Home](https://helpguide.sony.net/dsc/1210/v1/en/contents/08/02/01/01.html) — importing a shoot and finding it again by date.
@@ -48,5 +52,9 @@ The [user guide (Chinese)](docs/guide.md) covers supported formats, video folder
 ## Contributing
 
 AlphaDrop uses Tauri 2, Rust, React, and TypeScript. See [building and testing (Chinese)](CONTRIBUTING.md) and [Windows packaging (Chinese)](packaging/README.md). Before reporting an issue, remove personal photos, locations, usernames, and private paths.
+
+## License and AI-assisted development
+
+AlphaDrop is available under the [MIT License](LICENSE). AI tools assisted with code, tests, and documentation. The maintainer makes design and release decisions. Third-party components retain their own licenses, including the [Lucide icons](src-tauri/icons/LUCIDE-LICENSE.txt).
 
 AlphaDrop is an independent project unaffiliated with Sony. Sony, Alpha, and PlayMemories Home belong to their respective owners.
