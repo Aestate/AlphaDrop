@@ -1,4 +1,21 @@
 export const library16 = {
+  "删除照片…": "Delete photo…",
+  "移入回收站…": "Move to Recycle Bin…",
+  从来源删除照片: "Delete photo from source",
+  "选择一个要删除的文件，其他文件保留。":
+    "Select one file to delete. All others will be kept.",
+  "先在电脑保存并校验，再删除所选文件。可在设置中打开恢复文件夹。":
+    "A copy will be saved and verified on this PC before deletion. Open the recovery folder in Settings to retrieve it.",
+  请先取消保护: "Unprotect the file first.",
+  "正在检查照片…": "Checking photo…",
+  "正在处理…": "Working…",
+  确认删除: "Confirm deletion",
+  从来源删除的照片: "Photos deleted from sources",
+  打开恢复文件夹: "Open recovery folder",
+  已移入回收站: "Moved to the Recycle Bin.",
+  "已删除，可在设置中打开恢复文件夹。":
+    "Deleted. Retrieve the photo from the recovery folder in Settings.",
+
   清理废片: "Clean up rejected photos",
   "正在检查废片…": "Checking rejected photos…",
   "将把 {n} 个文件移入 Windows 回收站。":

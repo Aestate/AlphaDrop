@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod removal;
 #[cfg(windows)]
 use std::process::Command;
 use tauri::WebviewWindow;
@@ -432,6 +433,17 @@ fn inspect_group(
     ids: &[usize],
     edits: &HashMap<String, studio::Edits>,
 ) -> GroupState {
+    check_photos(paths, ids, edits, true)
+}
+
+// A deliberate context-menu selection does not require an earlier reject flag.
+// Both paths enforce the same protection, favorite and file identity checks.
+fn check_photos(
+    paths: &[PathBuf],
+    ids: &[usize],
+    edits: &HashMap<String, studio::Edits>,
+    require_reject: bool,
+) -> GroupState {
     let mut members = Vec::with_capacity(ids.len());
     let mut rejected = false;
     for id in ids {
@@ -470,7 +482,7 @@ fn inspect_group(
             stamp,
         });
     }
-    if !rejected {
+    if require_reject && !rejected {
         return GroupState::Skipped;
     }
     GroupState::Ready(members)
@@ -745,6 +757,26 @@ mod tests {
         }))
         .unwrap();
         edits.insert(key, edit);
+    }
+
+    #[test]
+    fn direct_recycle_preserves_batch_rules_and_blocks_favorite_pair() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = files(root.path(), &["A.JPG", "A.ARW"]);
+        let ids = [0, 1];
+        let mut edits = HashMap::new();
+        assert!(matches!(
+            inspect_group(&paths, &ids, &edits),
+            GroupState::Skipped
+        ));
+        assert!(
+            matches!(check_photos(&paths,&ids,&edits,false),GroupState::Ready(files) if files.len()==2)
+        );
+        flag(&mut edits, &paths[1], "favorite");
+        assert!(matches!(
+            check_photos(&paths, &ids, &edits, false),
+            GroupState::Protected
+        ));
     }
 
     fn confirm(

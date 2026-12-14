@@ -115,3 +115,6 @@
   background: #09090bb3;
   color: #f4f4f5;
 }
+
+.photo-locked.unprotected {opacity:0;transition:opacity .15s ease;}
+.library-card:is(:hover,:focus-within) .photo-locked.unprotected {opacity:1;}

@@ -14,6 +14,7 @@ import { t, locale, translateError } from "./i18n";
 import { groupItems, summarize } from "./catalog";
 import { rootKey, runKey, describe } from "./history";
 import { displayPath, isLocalSource, sourceCopies } from "./sourceDetails";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAutoPlan } from "./useAutoPlan";
 import { useSources } from "./useSources";
@@ -79,6 +80,29 @@ export function useWorkspace() {
     useState<RetainedSources | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [excludedDates, exclude] = useState<string[]>([]);
+  useEffect(() => {
+    if (!desktop) return;
+    const events = listen<[boolean, boolean]>(
+      "photo-removed",
+      ({ payload: [library, ok] }) => {
+        refreshLibrary((n) => n + 1);
+        if (!library) {
+          setResult(null);
+          setLockSession(null);
+          rescan((n) => n + 1);
+        }
+        if (ok)
+          setNotice(
+            library
+              ? t("已移入回收站")
+              : t("已删除，可在设置中打开恢复文件夹。"),
+          );
+      },
+    );
+    return () => {
+      void events.then((stop) => stop());
+    };
+  }, []);
   const sources = useSources(setNotice, ready && !settings.first_run);
   const { cards, selected, setSelected } = sources;
   const clean = deleteOn ? cleanIds.filter((id) => selected.includes(id)) : [];

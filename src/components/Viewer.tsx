@@ -18,6 +18,7 @@ import {
   Info,
   LoaderCircle,
   Lock,
+  LockOpen,
   RotateCcw,
   RotateCw,
   Star,
@@ -408,7 +409,7 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
 
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
-      if (document.querySelector(".photo-menu")) return;
+      if (document.querySelector(".photo-menu, [data-photo-removal]")) return;
       if (
         event.isComposing ||
         event.keyCode === 229 ||
@@ -583,6 +584,8 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
               onClose={() => setMenu(undefined)}
               onError={setMenuError}
               onLock={editor.toggleLock}
+              beforeRemove={editor.flush}
+              onRemoved={close}
             />
           )}
           <PhotoCanvas
@@ -748,7 +751,11 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
                           details.readonly ? "readonly" : "writable"
                         }
                       >
-                        {details.readonly && <Lock size={12} />}
+                        {details.readonly ? (
+                          <Lock size={12} />
+                        ) : (
+                          <LockOpen size={12} />
+                        )}
                         {t(details.readonly ? "已保护" : "未保护")}
                       </span>
                       <button

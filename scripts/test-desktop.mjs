@@ -599,7 +599,29 @@ try {
       getComputedStyle(document.querySelector(".media-lock-action")).opacity ===
       "1",
   );
-  verify((await lockAction.innerText()) === "", "未保护图片悬停才显示锁图标");
+  verify(
+    (await lockAction.locator("svg.lucide-lock-open").count()) === 1,
+    "未保护照片悬停显示开锁图标",
+  );
+  await importTile.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除照片…" }).click();
+  const sourceDialog = page.locator("[data-photo-removal]");
+  await sourceDialog
+    .getByText("选择一个要删除的文件，其他文件保留。")
+    .waitFor();
+  verify(
+    (await button("确认删除").isDisabled()) &&
+      (await sourceDialog.innerText()).includes("Card-A") &&
+      (await sourceDialog.innerText()).includes("Card-B"),
+    "双卡来源逐份选择，默认不删除任何一份",
+  );
+  await sourceDialog
+    .getByRole("button", { name: /Card-A.*DSC00001.JPG/ })
+    .click();
+  verify(await button("确认删除").isEnabled(), "明确选中一份才可确认");
+  await capture("remove-source");
+  await button("取消").click();
+  await importTile.hover();
   await lockAction.click();
   await page
     .getByRole("button", { name: /^保护 .*Card-A DSC00001\.JPG$/ })
@@ -611,6 +633,10 @@ try {
     (statSync(join(work, "Card-A/DCIM/100MSDCF/DSC00001.JPG")).mode & 0o200) ===
       0,
     "锁定模拟卡单个源文件并读回已保护标志",
+  );
+  verify(
+    (await lockAction.locator("svg.lucide-lock").count()) === 1,
+    "已保护照片显示闭锁",
   );
   const lockDialog = page.getByRole("dialog");
   verify(
@@ -640,6 +666,20 @@ try {
   await button("完成").click();
   const cardWindow = await openPhoto("查看 DSC00001");
   const viewer = page.getByRole("dialog");
+  await cardWindow.locator("main img").click({ button: "right" });
+  await cardWindow.getByRole("menuitem", { name: "复制文件" }).waitFor();
+  verify(
+    await cardWindow.getByRole("menuitem", { name: "删除照片…" }).isVisible(),
+    "机内大图右键提供删除",
+  );
+  await cardWindow.getByRole("menuitem", { name: "删除照片…" }).click();
+  await cardWindow
+    .locator("[data-photo-removal]")
+    .getByText("选择一个要删除的文件，其他文件保留。")
+    .waitFor();
+  await cardWindow.keyboard.press("Escape");
+  await cardWindow.locator("[data-photo-removal]").waitFor({ state: "hidden" });
+  verify(!cardWindow.isClosed(), "Esc 只关闭删除确认框");
   await cardWindow.locator("main img").click({ button: "right" });
   await cardWindow.getByRole("menuitem", { name: "复制文件" }).waitFor();
   await cardWindow.keyboard.press("Escape");
@@ -770,12 +810,43 @@ try {
       const menu = page.locator(".photo-menu");
       await menu.getByRole("menuitem", { name: "复制文件" }).waitFor();
       verify(
-        (await menu.getByRole("menuitem").count()) === 5,
-        "图库文件菜单含定位、复制、默认应用、外部编辑与保护",
+        (await menu.getByRole("menuitem").count()) === 6 &&
+          (await menu
+            .getByRole("menuitem", { name: "移入回收站…" })
+            .isVisible()),
+        "图库右键含直接回收、定位、复制、默认应用、外部编辑与保护",
+      );
+      verify(
+        (await menu.locator("svg.lucide-lock-open").count()) === 1,
+        "图库未保护菜单显示打开的锁",
       );
       await capture("menu");
+      await menu.getByRole("menuitem", { name: "移入回收站…" }).click();
+      await sourceDialog
+        .getByText("可以从 Windows 回收站还原这些文件。")
+        .waitFor();
+      verify(
+        (await sourceDialog.innerText()).includes("DSC00002.JPG") &&
+          (await button("移入回收站").isEnabled()),
+        "未标废片也可预检回收，并核对文件名",
+      );
+      await capture("remove-library");
+      await button("取消").click();
+      await contextCard.click({ button: "right" });
       await menu.getByRole("menuitem", { name: "保护", exact: true }).click();
       await library.getByLabel("已保护", { exact: true }).waitFor();
+      await contextCard.click({ button: "right" });
+      verify(
+        (await menu.locator("svg.lucide-lock").count()) === 1,
+        "图库保护后菜单显示闭锁",
+      );
+      await menu.getByRole("menuitem", { name: "移入回收站…" }).click();
+      await sourceDialog.getByRole("alert").waitFor();
+      verify(
+        await button("移入回收站").isDisabled(),
+        "保护中的图库照片禁止直接回收",
+      );
+      await button("取消").click();
       await contextCard.click({ button: "right" });
       await menu.getByRole("menuitem", { name: "取消保护" }).click();
       await library
@@ -1683,6 +1754,31 @@ try {
   } finally {
     writeFileSync(settingsFile, originalSettings);
   }
+  // One additional synthetic source file, never a real card or Windows trash.
+  const sample = join(work, "Card-A", "DCIM", "100MSDCF", "RIGHT999.JPG");
+  writeFileSync(sample, originalBytes);
+  await page.reload();
+  await tab("导入").click();
+  await button("查看 RIGHT999").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除照片…" }).click();
+  await sourceDialog.getByText(/RIGHT999.JPG/).waitFor();
+  await button("确认删除").click();
+  await sourceDialog.waitFor({ state: "hidden" });
+  await button("查看 RIGHT999").waitFor({ state: "hidden" });
+  const recovery = join(work, "settings", "Removed Photos");
+  const recoveredFile = readdirSync(recovery)
+    .map((d) => join(recovery, d, "RIGHT999.JPG"))
+    .find((p) => existsSync(p));
+  verify(
+    !existsSync(sample) &&
+      recoveredFile &&
+      readFileSync(recoveredFile).equals(originalBytes),
+    "临时来源删除后可从恢复文件夹找回，逐字节一致",
+  );
+  await page.getByText("已删除，可在设置中打开恢复文件夹。").waitFor();
+  await button("设置").click();
+  verify(await button("打开恢复文件夹").isVisible(), "设置页可回到恢复文件夹");
+  await page.keyboard.press("Escape");
   if (errors.length) throw Error(errors.join("\n"));
   evidence.success = true;
 } catch (e) {

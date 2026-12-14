@@ -8,10 +8,12 @@ import {
   Lock,
   LockOpen,
   Plus,
+  Trash2,
   X,
 } from "lucide-react";
 import { call, errorText } from "../types";
 import { t, locale } from "../i18n";
+import { RemovePhoto } from "./RemovePhoto";
 import type { Details } from "./ViewerEdits";
 
 type Editor = { id: string; name: string };
@@ -106,17 +108,43 @@ export function ExternalEditors() {
   );
 }
 
-export function PhotoMenu({
-  target,
-  onClose,
-  onError,
-  onLock,
-}: {
+type MenuProps = {
   target: MenuTarget;
   onClose: () => void;
   onError: (error: unknown) => void;
   onLock?: () => void;
-}) {
+  beforeRemove?: () => Promise<boolean>;
+  onRemoved?: () => void;
+};
+
+export function PhotoMenu(props: MenuProps) {
+  const [removing, setRemoving] = useState(false);
+  if (removing)
+    return (
+      <RemovePhoto
+        target={props.target}
+        onClose={props.onClose}
+        onRemoved={props.onRemoved}
+      />
+    );
+  return (
+    <Actions
+      {...props}
+      remove={async () => {
+        if (!props.beforeRemove || (await props.beforeRemove()))
+          setRemoving(true);
+      }}
+    />
+  );
+}
+
+function Actions({
+  target,
+  onClose,
+  onError,
+  onLock,
+  remove,
+}: MenuProps & { remove: () => Promise<void> }) {
   const { editors, update, busy, error } = useEditors();
   const menu = useRef<HTMLDivElement>(null);
   const { token, group, groups, readonly, video } = target;
@@ -267,10 +295,22 @@ export function PhotoMenu({
         </>
       )}
       <hr />
-      <button role="menuitem" onClick={() => void protect()}>
-        {readonly ? <LockOpen /> : <Lock />}
-        {t(readonly ? "取消保护" : "保护")}
+      <button
+        role="menuitem"
+        title={t(readonly ? "已保护" : "未保护")}
+        onClick={() => void protect()}
+      >
+        {readonly ? <Lock aria-hidden /> : <LockOpen aria-hidden />}
+        {onLock && !token.startsWith("library-") && groups
+          ? t("管理保护")
+          : t(readonly ? "取消保护" : "保护")}
       </button>
+      {!video && (
+        <button role="menuitem" onClick={() => void remove().catch(onError)}>
+          <Trash2 aria-hidden />
+          {token.startsWith("library-") ? t("移入回收站…") : t("删除照片…")}
+        </button>
+      )}
     </div>,
     document.body,
   );

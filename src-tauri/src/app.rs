@@ -90,6 +90,7 @@ struct Preview {
 }
 #[derive(Default)]
 struct Session {
+    removal: Mutex<Option<actions::removal::Pending>>,
     recycle: Mutex<Option<actions::RecycleConfirmation>>,
     viewer: Mutex<Option<studio::Selection>>,
     edits: Mutex<()>,
@@ -948,6 +949,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            actions::removal::prepare_removal,
+            actions::removal::remove_photo,
+            actions::removal::open_recovery,
             actions::recycle_preflight,
             actions::recycle_photos,
             actions::photo_action,

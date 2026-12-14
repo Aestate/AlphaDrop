@@ -1,6 +1,6 @@
 import { t, translateError } from "../i18n";
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { Lock, LockOpen } from "lucide-react";
 import type { Workspace } from "../useWorkspace";
 import { errorText } from "../types";
 import { displayPath, sourceCopies, sourceName } from "../sourceDetails";
@@ -121,7 +121,7 @@ export function SourceLocks({ ui }: { ui: Workspace }) {
                 className="inline-flex gap-1 items-center text-xs shrink-0"
                 data-lock-state={file.readonly ? "readonly" : "writable"}
               >
-                {file.readonly && <Lock size={12} />}
+                {file.readonly ? <Lock size={12} /> : <LockOpen size={12} />}
                 {file.readonly ? t("已保护") : t("未保护")}
               </span>
               <button

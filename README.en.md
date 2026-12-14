@@ -6,7 +6,7 @@
 
 Windows 10 / 11 x64 · English and Simplified Chinese · Portable app or installer
 
-[Download for Windows](https://github.com/Aestate/AlphaDrop/releases/latest) · [User guide (Chinese)](docs/guide.md) · [MIT License](LICENSE)
+[Download installer](https://github.com/Aestate/AlphaDrop/releases/download/v1.6.2/AlphaDrop-1.6.2-Windows-x64-Setup.exe) · [Download portable app](https://github.com/Aestate/AlphaDrop/releases/download/v1.6.2/AlphaDrop-1.6.2-Windows-x64-Portable.exe) · [Latest release and checksums](https://github.com/Aestate/AlphaDrop/releases/latest) · [User guide (Chinese)](docs/guide.md) · [MIT License](LICENSE)
 
 ![AlphaDrop library with RAW and JPG files grouped by date and import batch (Chinese interface)](docs/images/gallery.png)
 
@@ -43,6 +43,9 @@ Exports default to **2048 pixels** on the long edge and **85% quality**. Availab
 
 ## File safety
 
+- An open padlock means unprotected. A closed padlock marks protected photos or a group with at least one protected file.
+- Right-click a photo in the import grid or source viewer and choose **Delete photo…**. For dual cards and RAW+JPG pairs, explicitly choose one file. AlphaDrop saves and verifies a recovery copy on this PC before removing that file from the source. Use **Settings → Open recovery folder** to retrieve it. This also applies to local import folders.
+- In the library, right-click a photo and choose **Move to Recycle Bin…** without marking the photo as rejected first. A grouped RAW+JPG pair moves together in the grid. The viewer acts on the current file only. Protected photos and favorites are kept.
 - AlphaDrop writes each new file to a temporary location and reads it back for verification before moving it into place. It compares the source and destination again before deleting any source file. Protected files stay on the card.
 - **Clean up rejected photos** in the library uses the Windows Recycle Bin. Grouped RAW+JPG pairs move together. If either file is protected or marked as a favorite, the whole pair is skipped.
 - Ratings, favorites, tags, and rotation settings stay on your computer. JPEG exports are saved as new files and automatically numbered to avoid overwriting existing files.

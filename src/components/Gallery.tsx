@@ -2,6 +2,7 @@ import { t, translateError } from "../i18n";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, errorText, type Progress } from "../types";
 import { useEffect, useMemo, useState } from "react";
+import { PhotoMenu, type MenuTarget } from "./PhotoMenu";
 import { Viewer } from "./Viewer";
 import {
   Image as ImageIcon,
@@ -14,6 +15,7 @@ import {
   ChevronDown,
   ChevronRight,
   Lock,
+  LockOpen,
   AlertTriangle,
   Camera,
   FolderOpen,
@@ -33,6 +35,7 @@ function Tile({
   imageKey,
   onOpen,
   onEditLocks,
+  onMenu,
 }: {
   items: Item[];
   id: number;
@@ -40,6 +43,7 @@ function Tile({
   imageKey: string;
   onOpen?: () => void;
   onEditLocks: () => void;
+  onMenu: (e: React.MouseEvent, readonly: boolean, video: boolean) => void;
 }) {
   const sources = items.flatMap((i) => i.sources),
     first = sources[0],
@@ -89,6 +93,7 @@ function Tile({
     <article
       className={`media import-media ${exists ? "existing" : ""} ${onOpen ? "cursor-zoom-in" : ""}`}
       title={details}
+      onContextMenu={(e) => onMenu(e, protectedFile, video)}
     >
       <button
         type="button"
@@ -134,7 +139,7 @@ function Tile({
         aria-label={t("管理 {name} 的保护", { name: stem })}
         onClick={onEditLocks}
       >
-        <Lock size={14} />
+        {protectedFile ? <Lock size={14} /> : <LockOpen size={14} />}
       </button>
     </article>
   );
@@ -170,6 +175,7 @@ function ScanStatus() {
 }
 
 export function Gallery({ ui }: { ui: Workspace }) {
+  const [menu, setMenu] = useState<MenuTarget & { items: Item[] }>();
   const [videoError, setVideoError] = useState("");
   const [opened, setOpened] = useState<number | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>([]),
@@ -326,6 +332,19 @@ export function Gallery({ ui }: { ui: Workspace }) {
             id={group.id}
             token={ui.plan?.token || ""}
             imageKey={ui.plan?.imageKey || ui.plan?.token || ""}
+            onMenu={(e, readonly, video) => {
+              e.preventDefault();
+              if (!ui.plan || ui.running || video) return;
+              setMenu({
+                token: ui.plan.token,
+                group: group.id,
+                groups: [group.id],
+                x: e.clientX,
+                y: e.clientY,
+                readonly,
+                items: group.items,
+              });
+            }}
             onEditLocks={() => ui.editLocks(group.items)}
             onOpen={
               indices.has(group.id) && !ui.running
@@ -377,6 +396,17 @@ export function Gallery({ ui }: { ui: Workspace }) {
           ) : null
         }
       />
+      {menu &&
+        menu.token === ui.plan?.token &&
+        ui.tab === "import" &&
+        !ui.running && (
+          <PhotoMenu
+            target={menu}
+            onClose={() => setMenu(undefined)}
+            onError={(e) => setVideoError(errorText(e))}
+            onLock={() => ui.editLocks(menu.items)}
+          />
+        )}
       {index !== undefined && ui.plan && (
         <Viewer
           key={ui.plan.token}

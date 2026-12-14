@@ -9,7 +9,7 @@ $fixture=Join-Path $work 'alphadrop.exe'
 & $clang '-municode' '-O2' '-static' (Join-Path $PSScriptRoot 'test-fixture.c') '-o' $fixture
 if ($LASTEXITCODE -ne 0) {throw 'Fixture compilation failed'}
 & (Join-Path $PSScriptRoot 'build-distribution.ps1') -Application $fixture -OutputDirectory $work -TestFixture | Out-Host
-$portable=Join-Path $work 'fixture-AlphaDrop-1.6.1-Windows-x64-Portable.exe'
+$portable=Join-Path $work 'fixture-AlphaDrop-1.6.2-Windows-x64-Portable.exe'
 $log=Join-Path $work 'child.txt'
 $cardOne=Join-Path $work 'card one';$cardTwo=Join-Path $work 'card two'
 New-Item -ItemType Directory -Path $cardOne,$cardTwo -Force | Out-Null

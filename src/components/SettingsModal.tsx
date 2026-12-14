@@ -282,6 +282,21 @@ export function SettingsModal({
               {t("清空缓存")}
             </button>
           </div>
+          <div className="flex items-center justify-between text-xs">
+            <span>{t("从来源删除的照片")}</span>
+            <button
+              className="button subtle"
+              type="button"
+              onClick={() => {
+                setLocalError("");
+                void call("open_recovery").catch((e) =>
+                  setLocalError(errorText(e)),
+                );
+              }}
+            >
+              {t("打开恢复文件夹")}
+            </button>
+          </div>
         </fieldset>
       </div>
       {invalidOtherFormat && (

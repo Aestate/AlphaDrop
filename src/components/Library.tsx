@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   LoaderCircle,
   Lock,
+  LockOpen,
   X,
 } from "lucide-react";
 import type { Workspace } from "../useWorkspace";
@@ -973,15 +974,13 @@ function LibraryCard({
             {cover.video && <Film size={10} />}
             {files.length > 1 ? "RAW+JPG" : extension(cover.name).toUpperCase()}
           </span>
-          {readonly && (
-            <span
-              className="photo-locked"
-              aria-label={t("已保护")}
-              title={t("已保护，可在大图中修改")}
-            >
-              <Lock size={12} />
-            </span>
-          )}
+          <span
+            className={"photo-locked" + (readonly ? "" : " unprotected")}
+            aria-label={t(readonly ? "已保护" : "未保护")}
+            title={t(readonly ? "已保护，可在大图中修改" : "未保护")}
+          >
+            {readonly ? <Lock size={12} /> : <LockOpen size={12} />}
+          </span>
           {selecting && (
             <span aria-hidden="true" className="library-check">
               {selected && <Check size={13} />}

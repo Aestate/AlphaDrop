@@ -6,7 +6,7 @@
 
 Windows 10 / 11 x64 · 简体中文 / English · 便携版 / 安装版
 
-[下载 Windows 版](https://github.com/Aestate/AlphaDrop/releases/latest) · [使用指南](docs/guide.md) · [MIT 许可证](LICENSE)
+[下载安装版](https://github.com/Aestate/AlphaDrop/releases/download/v1.6.2/AlphaDrop-1.6.2-Windows-x64-Setup.exe) · [下载便携版](https://github.com/Aestate/AlphaDrop/releases/download/v1.6.2/AlphaDrop-1.6.2-Windows-x64-Portable.exe) · [最新版本及校验值](https://github.com/Aestate/AlphaDrop/releases/latest) · [使用指南](docs/guide.md) · [MIT 许可证](LICENSE)
 
 ![AlphaDrop 图库，可按导入批次和拍摄日期浏览 RAW 与 JPG](docs/images/gallery.png)
 
@@ -41,6 +41,9 @@ AlphaDrop 把这几步放在同一个窗口里。导入前能看到每个文件�
 
 ## 文件安全
 
+- 开锁图标表示未保护，闭锁表示已保护。合并组内有受保护文件时显示闭锁，可点开查看各份状态。
+- 在导入页或机内大图右键选 **删除照片…**。双卡或 RAW+JPG 合并时，一次只删明确选中的一个文件。AlphaDrop 会先在电脑上保存并回读校验，再删除来源中的那一份。可从 **设置 → 打开恢复文件夹** 找回。手动打开的本地来源目录也使用这套流程。
+- 在图库右键选 **移入回收站…**，无需先标废片。合并的 RAW+JPG 一起处理，在独立查看器中只处理当前文件。受保护或收藏的照片不会移入回收站。
 - 新文件先写入临时文件，回读校验通过后才保存到正式位置。清卡前再次核对来源和目标，受保护文件自动保留。
 - 图库中的「清理废片」使用 Windows 回收站。合并显示的 RAW+JPG 会一起处理，任一文件受保护或被收藏时整组跳过。
 - 星级、收藏、标签和旋转记录保存在本机。导出小图另存为新文件，同名时自动编号。

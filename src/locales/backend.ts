@@ -1,5 +1,8 @@
 // Match command diagnostics without modifying the original history or file paths.
 export const backend = {
+  请先取消保护或收藏: "Remove protection or unmark the favorite first.",
+  "照片已变化，请重新选择": "The photo has changed. Select it again.",
+  暂无已移除的照片: "No photos in the recovery folder yet.",
   此操作仅支持本机固定磁盘上的文件: "Choose a file on a local fixed drive.",
   此窗口无法操作照片: "Open the photo in the library or viewer.",
   此窗口无法配置外部修图程序: "Choose an editor in Settings.",

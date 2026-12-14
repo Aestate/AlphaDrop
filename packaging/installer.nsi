@@ -5,7 +5,7 @@ ManifestSupportedOS all
 SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !ifndef VERSION
-  !define VERSION "1.6.1"
+  !define VERSION "1.6.2"
 !endif
 !ifndef OUTPUT
   !error "OUTPUT is required"
