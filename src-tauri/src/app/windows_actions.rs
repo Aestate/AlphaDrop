@@ -117,7 +117,7 @@ pub(super) fn shell_path(path: &Path) -> Result<PathBuf, String> {
     Ok(converted)
 }
 
-pub(super) fn fixed_path(path: &Path) -> Result<PathBuf, String> {
+pub(in crate::app) fn fixed_path(path: &Path) -> Result<PathBuf, String> {
     let path = shell_path(path)?;
     let root = path.ancestors().last().ok_or("无效的本地盘符")?;
     if !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
@@ -172,7 +172,7 @@ fn check_recycle_settings(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn reveal(path: &Path) -> Result<(), String> {
+pub(in crate::app) fn reveal(path: &Path) -> Result<(), String> {
     let path = shell_path(path)?;
     let mut windows_dir = [0u16; MAX_PATH as usize];
     let count = unsafe { GetWindowsDirectoryW(Some(&mut windows_dir)) } as usize;
@@ -202,6 +202,27 @@ impl Apartment {
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() }
+    }
+}
+
+// Let Windows present its own picker, using only the validated catalog path.
+// Do not register associations or accept executable paths from the webview.
+pub(super) fn open_with(
+    owner: windows::Win32::Foundation::HWND,
+    path: &Path,
+) -> Result<(), String> {
+    use windows::Win32::UI::Shell::{SHOpenWithDialog, OAIF_EXEC, OPENASINFO};
+    let _apartment = Apartment::new().map_err(err)?;
+    let file = wide(shell_path(path)?.as_os_str());
+    let request = OPENASINFO {
+        pcszFile: PCWSTR(file.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OAIF_EXEC,
+    };
+    match unsafe { SHOpenWithDialog(Some(owner), &request) } {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == HRESULT::from_win32(1223) => Ok(()), // ERROR_CANCELLED
+        Err(e) => Err(err(e)),
     }
 }
 
@@ -556,10 +577,27 @@ fn perform_recycle(files: &[CheckedFile], state: Arc<Mutex<Recycled>>) -> Result
     }
 }
 
-pub(super) fn recycle(files: &[CheckedFile]) -> RecycleAttempt {
+pub(super) fn recycle(files: &[CheckedFile], undo: &mut Vec<super::undo::Entry>) -> RecycleAttempt {
+    // Keep only handles for which the Shell acknowledged a recycle operation.
+    let entries: Vec<_> = files
+        .iter()
+        .filter_map(|file| {
+            Some((
+                shell_path(&file.path).ok()?,
+                super::undo::Entry::library(file).ok()?,
+            ))
+        })
+        .collect();
     let state = Arc::new(Mutex::new(Recycled::default()));
     let outcome = perform_recycle(files, Arc::clone(&state));
-    let moved = state.lock().map_or(0, |state| state.moved.len());
+    let moved = state.lock().map_or(0, |state| {
+        undo.extend(
+            entries
+                .into_iter()
+                .filter_map(|(path, entry)| state.moved.contains(&path).then_some(entry)),
+        );
+        state.moved.len()
+    });
     let error = match outcome {
         Err(e) => Some(format!("Windows 回收站未完成此组文件的回收：{e}")),
         Ok(()) if moved != files.len() => {

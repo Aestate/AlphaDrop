@@ -118,3 +118,143 @@
 
 .photo-locked.unprotected {opacity:0;transition:opacity .15s ease;}
 .library-card:is(:hover,:focus-within) .photo-locked.unprotected {opacity:1;}
+
+.virtual-media-grid:not(.list) :is(.media, .media-image) {
+  border-radius: 4px;
+}
+/* Shared image grid. Names and metadata only overlay the image on interaction. */
+.virtual-media-grid:not(.list) .media {
+  border: none;
+  background: transparent;
+}
+.virtual-media-grid:not(.list) :is(.media-image, .thumb) {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1;
+}
+.virtual-gallery[data-fit="true"] .virtual-media-grid:not(.list) .thumb {
+  background: color-mix(in srgb, var(--text) 5%, var(--canvas));
+}
+.virtual-gallery[data-fit="true"] .virtual-media-grid:not(.list) .thumb img {
+  object-fit: contain;
+}
+.virtual-gallery[data-mode="landscape"] .virtual-media-grid:not(.list) :is(.media-image, .thumb) {
+  aspect-ratio: 3 / 2;
+}
+.virtual-gallery[data-mode="landscape"] .thumb img[data-sideways],
+.virtual-media-grid.list .thumb img[data-sideways] {
+  width: 66.667%;
+  height: 150%;
+}
+.virtual-media-grid:not(.list) .media-body {
+  position: absolute;
+  z-index: 1;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 7px 5px;
+  background: linear-gradient(transparent, #09090be8);
+  color: #fafafa;
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+.virtual-media-grid.list .grid-mark { display: none; }
+.virtual-media-grid:not(.list) .media:is(:hover, :focus-within) .media-body {
+  transition: opacity .14s;
+  opacity: 1;
+}
+.virtual-media-grid:not(.list) .media:is(:hover, :focus-within) .format-badge {
+  opacity: 0;
+  visibility: hidden;
+}
+.virtual-media-grid:not(.list) .import-media .media-status {
+  left: auto;
+  right: 36px;
+}
+/* Keep a 26px pointer target around the 16px visual checkbox. */
+.media-selection-check {
+  position: absolute;
+  z-index: 3;
+  top: 2px;
+  left: 2px;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  color: var(--primary-fg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s;
+}
+.media-selection-check::before {
+  content: "";
+  grid-area: 1/1;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #ffffffc0;
+  border-radius: 4px;
+  background: #09090b91;
+  box-shadow: 0 1px 3px #0004;
+}
+.media-selection-check svg { grid-area: 1/1; z-index: 1; }
+.media:is(:hover, :focus-within) .media-selection-check,
+.media-selection-check[aria-checked="true"] { opacity: 1; pointer-events: auto; }
+.media-selection-check[aria-checked="true"]::before {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.virtual-media-grid.list .media-selection-check { top: calc(50% - 13px); }
+@media (hover: none) {
+  .media-selection-check { opacity: 1; pointer-events: auto; }
+}
+
+/* Keep the filename on the bottom edge even when photo tags or ratings are present. */
+.virtual-media-grid:not(.list) .media-body > span {
+  order: 1;
+  line-height: 16px;
+}
+.virtual-media-grid:not(.list) .photo-metadata {
+  height: auto;
+  min-height: 13px;
+  margin: 0;
+}
+.virtual-media-grid:not(.list) .photo-metadata:empty {
+  display: none !important;
+}
+.virtual-media-grid:not(.list) .media:has(.hdr-badge) .media-body {padding-right:49px}
+
+/* Even the densest grid keeps separate hit areas for selection and protection. */
+.virtual-media-grid:not(.list) .virtual-media-cell { container: photo / inline-size; }
+@container photo (max-width: 98px) {
+  .virtual-media-cell .media-status { display: none; }
+  .virtual-media-cell .format-badge {
+    left: 2px;
+    bottom: 2px;
+    padding: 0 2px;
+    font-size: 8px;
+    white-space: nowrap;
+    max-width: calc(100% - 4px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .virtual-media-cell .media:has(.hdr-badge) .format-badge { visibility: hidden; }
+  .virtual-media-cell .hdr-badge { bottom: 2px; right: 2px; padding: 0 2px; }
+  .virtual-media-cell .media-selection-check { top: 0; left: 0; width: 24px; height: 24px; }
+  .virtual-media-cell .media-lock-action { top: 0; right: 0; width: 24px; height: 24px; }
+  .virtual-media-cell .media-body .photo-metadata { display: none !important; }
+  .virtual-media-grid:not(.list) .media-body { padding: 5px 3px 2px; font-size: 10px; }
+}
+
+/* Let thumbnails travel between cells. The scroller still clips the viewport. */
+.virtual-gallery.reflowing .media { overflow: visible; }
+.virtual-gallery.reflowing .media-image { z-index: 1; pointer-events: none; }
+.virtual-gallery.reflowing .virtual-media-grid:not(.list) .media-body,
+.virtual-gallery.reflowing .media-lock-action,
+.virtual-gallery.reflowing .media-selection-check { opacity: 0; transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .virtual-gallery.reflowing .virtual-media-grid.list .media-body { animation: thumb-appear .13s .06s ease-out backwards; }
+}

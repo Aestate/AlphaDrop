@@ -55,7 +55,7 @@ pub(crate) fn no_links(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn absolute(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf, String> {
     let p = if path.is_absolute() {
         path.to_owned()
     } else {

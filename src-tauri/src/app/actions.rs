@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod removal;
+pub(super) mod undo;
 #[cfg(windows)]
 use std::process::Command;
 use tauri::WebviewWindow;
@@ -7,7 +8,7 @@ use tauri_plugin_dialog::DialogExt;
 
 #[cfg(windows)]
 #[path = "windows_actions.rs"]
-mod platform;
+pub(super) mod platform;
 
 fn validate_window(app: &AppHandle, window: &str, token: &str, group: usize) -> Result<(), String> {
     match window {
@@ -36,6 +37,7 @@ pub(super) enum PhotoAction {
     Reveal,
     CopyFiles,
     OpenDefault,
+    OpenWith,
     OpenExternal,
 }
 
@@ -97,6 +99,12 @@ pub(super) async fn photo_action(
                 platform::copy_files(hwnd.0, &paths)
             }
             PhotoAction::OpenDefault => platform::open_default(&paths[0]),
+            PhotoAction::OpenWith => {
+                if !media::is_video(&paths[0]) {
+                    return Err("未找到视频".into());
+                }
+                platform::open_with(window.hwnd().map_err(err)?, &paths[0])
+            }
             PhotoAction::OpenExternal => open_editor(&app, editor_id.as_deref(), &paths[0]),
         };
         #[cfg(not(windows))]
@@ -388,6 +396,7 @@ struct CheckedGroup {
 }
 
 pub(super) struct RecycleConfirmation {
+    selected: bool,
     id: String,
     token: String,
     created: std::time::Instant,
@@ -415,6 +424,7 @@ pub(super) struct RecyclePreview {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecycleResult {
+    undo: Option<String>,
     #[serde(flatten)]
     counts: RecycleCounts,
     failed_count: usize,
@@ -428,6 +438,7 @@ enum GroupState {
     Skipped,
 }
 
+#[cfg(test)]
 fn inspect_group(
     paths: &[PathBuf],
     ids: &[usize],
@@ -436,7 +447,7 @@ fn inspect_group(
     check_photos(paths, ids, edits, true)
 }
 
-// A deliberate context-menu selection does not require an earlier reject flag.
+// A deliberate single or batch selection does not require an earlier reject flag.
 // Both paths enforce the same protection, favorite and file identity checks.
 fn check_photos(
     paths: &[PathBuf],
@@ -447,7 +458,10 @@ fn check_photos(
     let mut members = Vec::with_capacity(ids.len());
     let mut rejected = false;
     for id in ids {
-        let Some(path) = paths.get(*id).filter(|path| !media::is_video(path)) else {
+        let Some(path) = paths
+            .get(*id)
+            .filter(|path| !require_reject || !media::is_video(path))
+        else {
             return GroupState::Skipped;
         };
         let Ok(_) = regular_file(path) else {
@@ -550,6 +564,7 @@ pub(super) async fn recycle_preflight(
     token: String,
     groups: Vec<usize>,
     merged_groups: Option<Vec<Vec<usize>>>,
+    selected: Option<bool>,
 ) -> Result<RecyclePreview, String> {
     if window.label() != "main" {
         return Err("请在图库中确认待废片回收".into());
@@ -568,9 +583,11 @@ pub(super) async fn recycle_preflight(
         let edits = studio::read_edits(&app)?;
         let mut checked = Vec::new();
         let mut excluded = RecycleCounts::default();
+        // Bind the chosen scope to this one-use confirmation, including at execution.
+        let selected = selected.unwrap_or(false);
         let mut files_to_recycle = 0;
         for ids in groups {
-            match inspect_group(paths, &ids, &edits) {
+            match check_photos(paths, &ids, &edits, !selected) {
                 GroupState::Ready(files) => {
                     exclude_sources(&session, &files)?;
                     for file in &files {
@@ -591,6 +608,7 @@ pub(super) async fn recycle_preflight(
         counts.file_count = files_to_recycle;
         counts.group_count = checked.len();
         *pending = Some(RecycleConfirmation {
+            selected,
             id: id.clone(),
             token,
             created: std::time::Instant::now(),
@@ -625,13 +643,15 @@ fn recycle_checked(
     edits: &HashMap<String, studio::Edits>,
     request: RecycleConfirmation,
     mut recycle: impl FnMut(&[CheckedFile]) -> RecycleAttempt,
+    mut progress: impl FnMut(usize, &Path),
 ) -> RecycleResult {
     let mut result = RecycleResult {
         counts: request.excluded,
         ..RecycleResult::default()
     };
+    let mut done = 0;
     for group in request.groups {
-        match inspect_group(paths, &group.ids, edits) {
+        match check_photos(paths, &group.ids, edits, !request.selected) {
             GroupState::Ready(files) if files == group.files => {
                 let run = recycle(&files);
                 result.counts.file_count += run.moved;
@@ -646,6 +666,10 @@ fn recycle_checked(
                 result.counts.protected_file_count += group.ids.len();
             }
             _ => result.counts.skipped_count += 1,
+        }
+        done += group.files.len();
+        if let Some(last) = group.files.last() {
+            progress(done, &last.path);
         }
     }
     result
@@ -680,30 +704,40 @@ pub(super) async fn recycle_photos(
             .filter(|entry| entry.0 == request.token)
             .ok_or("图库已更新，请重新确认回收")?;
         let edits = studio::read_edits(&app)?;
-        let result = recycle_checked(paths, &edits, request, |files| {
-            if let Err(reason) = exclude_sources(&session, files) {
-                return RecycleAttempt {
-                    moved: 0,
-                    error: Some(reason),
-                };
-            }
-            if job.1.load(Ordering::Relaxed) {
-                return RecycleAttempt {
-                    moved: 0,
-                    error: Some("回收已取消".into()),
-                };
-            }
-            #[cfg(windows)]
-            return platform::recycle(files);
-            #[cfg(not(windows))]
-            {
-                let _ = files;
-                RecycleAttempt {
-                    moved: 0,
-                    error: Some("仅 Windows 支持回收站操作".into()),
+        let total = request.groups.iter().map(|g| g.files.len()).sum::<usize>();
+        let mut saved = Vec::new();
+        let mut progress = undo::Progress::new(&app, &confirmation, total);
+        let mut result = recycle_checked(
+            paths,
+            &edits,
+            request,
+            |files| {
+                if let Err(reason) = exclude_sources(&session, files) {
+                    return RecycleAttempt {
+                        moved: 0,
+                        error: Some(reason),
+                    };
                 }
-            }
-        });
+                if job.1.load(Ordering::Relaxed) {
+                    return RecycleAttempt {
+                        moved: 0,
+                        error: Some("回收已取消".into()),
+                    };
+                }
+                #[cfg(windows)]
+                return platform::recycle(files, &mut saved);
+                #[cfg(not(windows))]
+                {
+                    let _ = files;
+                    RecycleAttempt {
+                        moved: 0,
+                        error: Some("仅 Windows 支持回收站操作".into()),
+                    }
+                }
+            },
+            |done, path| progress.update(done, path),
+        );
+        result.undo = undo::remember(&session, saved);
         Ok(result)
     })
     .await
@@ -779,6 +813,40 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn selected_batch_rechecks_favorite_and_does_not_require_reject() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = files(temp.path(), &["A.JPG", "A.ARW", "B.JPG", "C.MP4", "D.JPG"]);
+        let mut edits = HashMap::new();
+        let mut request = confirm(&paths, vec![], &edits);
+        request.selected = true;
+        for ids in [vec![0, 1], vec![2], vec![3]] {
+            let GroupState::Ready(files) = check_photos(&paths, &ids, &edits, false) else {
+                panic!("selected unflagged media should be eligible");
+            };
+            request.groups.push(CheckedGroup { ids, files });
+        }
+        flag(&mut edits, &paths[1], "favorite");
+        let mut moved = Vec::new();
+        let result = recycle_checked(
+            &paths,
+            &edits,
+            request,
+            |files| {
+                moved.extend(files.iter().map(|file| file.path.clone()));
+                RecycleAttempt {
+                    moved: files.len(),
+                    error: None,
+                }
+            },
+            |_, _| {},
+        );
+        assert_eq!(moved, paths[2..4]);
+        assert_eq!(result.counts.protected_file_count, 2);
+        assert_eq!(result.counts.file_count, 2);
+        assert!(paths[4].exists());
+    }
+
     fn confirm(
         paths: &[PathBuf],
         groups: Vec<Vec<usize>>,
@@ -794,6 +862,7 @@ mod tests {
             })
             .collect();
         RecycleConfirmation {
+            selected: false,
             id: "test".into(),
             token: "library-test".into(),
             created: std::time::Instant::now(),
@@ -852,15 +921,21 @@ mod tests {
         flag(&mut edits, &paths[4], "reject");
         let fake_bin = root.path().join("fake recycle bin");
         fs::create_dir(&fake_bin).unwrap();
-        let result = recycle_checked(&paths, &edits, request, |checked| {
-            for file in checked {
-                fs::rename(&file.path, fake_bin.join(file.path.file_name().unwrap())).unwrap();
-            }
-            RecycleAttempt {
-                moved: checked.len(),
-                error: None,
-            }
-        });
+        let result = recycle_checked(
+            &paths,
+            &edits,
+            request,
+            |checked| {
+                for file in checked {
+                    fs::rename(&file.path, fake_bin.join(file.path.file_name().unwrap())).unwrap();
+                }
+                RecycleAttempt {
+                    moved: checked.len(),
+                    error: None,
+                }
+            },
+            |_, _| {},
+        );
         fs::set_permissions(&paths[3], original).unwrap();
         assert_eq!(result.counts.file_count, 1);
         assert_eq!(result.counts.group_count, 1);
@@ -882,14 +957,20 @@ mod tests {
         let request = confirm(&paths, vec![vec![0, 1]], &edits);
         let fake_bin = root.path().join("fake recycle bin");
         fs::create_dir(&fake_bin).unwrap();
-        let result = recycle_checked(&paths, &edits, request, |checked| {
-            assert_eq!(checked.len(), 2);
-            fs::rename(&checked[0].path, fake_bin.join("A.ARW")).unwrap();
-            RecycleAttempt {
-                moved: 1,
-                error: Some("fake Shell failure".into()),
-            }
-        });
+        let result = recycle_checked(
+            &paths,
+            &edits,
+            request,
+            |checked| {
+                assert_eq!(checked.len(), 2);
+                fs::rename(&checked[0].path, fake_bin.join("A.ARW")).unwrap();
+                RecycleAttempt {
+                    moved: 1,
+                    error: Some("fake Shell failure".into()),
+                }
+            },
+            |_, _| {},
+        );
         assert_eq!(result.counts.file_count, 1);
         assert_eq!(result.counts.group_count, 0);
         assert_eq!(result.failed_count, 1);

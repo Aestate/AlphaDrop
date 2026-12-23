@@ -16,10 +16,25 @@ use tauri::{AppHandle, Emitter, Manager};
 mod actions;
 mod catalog;
 mod export;
+mod hdr;
 mod studio;
+mod video;
+#[cfg(windows)]
+pub(crate) mod mpv;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct HdrPreferences {
+    auto: bool,
+    location: String,
+    strength: String,
+    #[serde(default)]
+    performance: hdr::queue::Performance,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hdr: Option<HdrPreferences>,
     profiles: Vec<Profile>,
     active: String,
     theme: String,
@@ -30,6 +45,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            hdr: None,
             profiles: vec![Profile {
                 id: "default".into(),
                 name: "我的照片".into(),
@@ -82,7 +98,10 @@ struct Plan {
     last_written: HashSet<PathBuf>,
     retained: HashSet<PathBuf>,
 }
-static THUMB_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static THUMB_WORKERS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| {
+    let threads = std::thread::available_parallelism().map_or(6, |n| n.get());
+    tokio::sync::Semaphore::new((threads / 3).clamp(2, 5))
+});
 #[derive(Clone, Serialize)]
 struct Preview {
     token: String,
@@ -90,9 +109,16 @@ struct Preview {
 }
 #[derive(Default)]
 struct Session {
+    previews: crate::thumb_cache::PreviewCache,
+    hdr: Mutex<hdr::Queue>,
+    hdr_cache: Mutex<HashMap<String, bool>>,
+    hdr_ticket: Mutex<Vec<hdr::Ticket>>,
+    undo: Arc<Mutex<Option<actions::undo::Receipt>>>,
     removal: Mutex<Option<actions::removal::Pending>>,
+    batch_removal: Mutex<Option<actions::removal::Batch>>,
     recycle: Mutex<Option<actions::RecycleConfirmation>>,
     viewer: Mutex<Option<studio::Selection>>,
+    video: Mutex<Option<video::Ticket>>,
     edits: Mutex<()>,
     local_only: bool,
     cards: Mutex<HashMap<String, Card>>,
@@ -350,7 +376,7 @@ fn publish_plan(
         items: items.clone(),
     };
     let mut thumbnails: HashMap<usize, Vec<PathBuf>> = HashMap::new();
-    for kind in ["jpg", "raw", "video", "proxy"] {
+    for kind in ["jpg", "heif", "raw", "video", "proxy"] {
         for i in &items {
             if let Some(m) = i.sources.first().filter(|m| m.kind == kind) {
                 thumbnails.entry(i.group).or_default().push(m.path.clone());
@@ -386,7 +412,8 @@ async fn thumbnail(app: AppHandle, token: String, group: usize) -> Result<String
 
 #[tauri::command]
 async fn preview(app: AppHandle, token: String, group: usize) -> Result<String, String> {
-    static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    // One current frame and one adjacent frame can decode together.
+    static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _permit = LARGE.acquire().await.map_err(err)?;
     read_photo(app, token, group, true).await
 }
@@ -400,18 +427,21 @@ async fn read_photo(
     let paths = photo_paths(&app, &token, group)?;
     let cache = data(&app)?.join("thumbnail-cache");
     blocking(move || {
+        let mut failure = String::from("无可用内嵌预览");
         for path in paths {
             engine::no_links(&path)?;
             let image = if large {
-                media::preview(&path)
+                app.state::<Session>().previews.get(&path, media::preview)
             } else {
                 crate::thumb_cache::thumbnail(&cache, &path)
             };
-            if let Ok(bytes) = image {
-                return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)));
+            match image {
+                Ok(bytes) => return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes))),
+                Err(e) if e.contains("HEIF_") => failure = e,
+                Err(_) => {}
             }
         }
-        Err("无可用内嵌预览".into())
+        Err(failure)
     })
     .await
 }
@@ -555,6 +585,25 @@ fn cancel(app: AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
+// A selection can only narrow the current plan. Never interpret an empty
+// selection or a stale ID as "all", particularly when cleanup was requested.
+fn selected_groups(
+    items: &[Item],
+    dates: &HashSet<String>,
+    requested: Option<Vec<usize>>,
+) -> Result<Option<HashSet<usize>>, String> {
+    let Some(ids) = requested else { return Ok(None) };
+    let available: HashSet<_> = items.iter()
+        .filter(|item| dates.contains(&item.date))
+        .map(|item| item.group)
+        .collect();
+    let unique: HashSet<_> = ids.iter().copied().collect();
+    if ids.is_empty() || unique.len() != ids.len() || !unique.is_subset(&available) {
+        return Err("所选照片已变化，请重新选择".into());
+    }
+    Ok(Some(unique))
+}
+
 #[tauri::command]
 async fn run_import(
     app: AppHandle,
@@ -564,6 +613,9 @@ async fn run_import(
     clean_existing: bool,
     last_only: Option<bool>,
     only_paths: Option<Vec<PathBuf>>,
+    group_ids: Option<Vec<usize>>,
+    hdr_ticket: Option<String>,
+    hdr_cross: Option<bool>,
 ) -> Result<Run, String> {
     let job = Job::start(&app)?;
     let plan = lookup(&app, &token)?;
@@ -572,11 +624,13 @@ async fn run_import(
         if last_only && (clean.is_empty() || !clean_existing) {
             return Err("请选择需要删除副本的卡".into());
         }
-        let selected: HashSet<_> = dates.iter().collect();
+        let selected: HashSet<_> = dates.iter().cloned().collect();
+        let groups = selected_groups(&plan.items, &selected, group_ids)?;
         let items: Vec<_> = plan
             .items
             .iter()
             .filter(|i| selected.contains(&i.date))
+            .filter(|i| groups.as_ref().is_none_or(|ids| ids.contains(&i.group)))
             .filter(|i| {
                 !last_only
                     || (i.action == "exists"
@@ -585,6 +639,7 @@ async fn run_import(
             })
             .cloned()
             .collect();
+        let hdr_allowed = !last_only && only_paths.is_none();
         let items = match only_paths {
             Some(paths) if clean_existing && !last_only => {
                 if paths.iter().any(|p| !plan.retained.contains(p)) {
@@ -622,7 +677,7 @@ async fn run_import(
         };
         write_json(&archive, &run)?;
         let mut profile = plan.profile.clone();
-        if last_only || items.iter().all(|item| item.action == "exists") {
+        if groups.is_some() || last_only || items.iter().all(|item| item.action == "exists") {
             profile.clear_index = false;
         }
         let res = engine::execute_verified(
@@ -657,7 +712,15 @@ async fn run_import(
             }
         }
         if let Ok(hashes) = res {
-            // History has already been persisted. Only the live window receives this plan.
+            // Only after original verification, cleanup and history persistence. HDR
+            // never participates in the deletion decision or changes Run.status.
+            if let Some(id) = hdr_ticket.as_deref().filter(|_| hdr_allowed) {
+                if let Err(e) = hdr::after_import(
+                    &app, id, &token, &dates, &items, &hashes, hdr_cross.unwrap_or(false),
+                ) {
+                    run.outcome.warnings.push(format!("Ultra HDR 未排队：{e}"));
+                }
+            }
             let remaining = remaining_items(&plan.items, &items, hashes, &run.outcome);
             run.next = Some(publish_plan(
                 &app.state::<Session>(),
@@ -737,6 +800,42 @@ fn remaining_items(
         }
     }
     remaining
+}
+
+#[test]
+fn selected_import_keeps_pairs_and_leaves_unselected_sources_untouched() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut profile = Settings::default().profiles.remove(0);
+    profile.root = temp.path().join("library");
+    let cancel = AtomicBool::new(false);
+    let root = temp.path().join("card");
+    let dcim = root.join("DCIM/100MSDCF");
+    fs::create_dir_all(&dcim).unwrap();
+    for name in ["DSC00001.JPG", "DSC00001.ARW", "DSC00002.JPG"] {
+        fs::write(dcim.join(name), name.as_bytes()).unwrap();
+    }
+    let cards = [device::local(root).unwrap()];
+    let media = media::scan(&cards[0], &profile, &cancel).unwrap();
+    let items = engine::plan(&cards, media, &profile, &cancel).unwrap();
+    let group = items.iter().find(|i| i.sources[0].path.ends_with("DSC00001.JPG")).unwrap().group;
+    let dates = items.iter().map(|i| i.date.clone()).collect();
+    for bad in [vec![], vec![group, group], vec![usize::MAX]] {
+        assert!(selected_groups(&items, &dates, Some(bad)).is_err());
+    }
+    assert!(selected_groups(&items, &HashSet::new(), Some(vec![group])).is_err());
+    assert!(selected_groups(&items, &dates, None).unwrap().is_none());
+    let ids = selected_groups(&items, &dates, Some(vec![group])).unwrap().unwrap();
+    let chosen: Vec<_> = items.iter().filter(|i| ids.contains(&i.group)).cloned().collect();
+    assert_eq!(chosen.len(), 2);
+    let mut out = Outcome::default();
+    let hashes = engine::execute_verified(&cards, &chosen, &profile, &[cards[0].id.clone()],
+        true, &cancel, |_| {}, &mut out).unwrap();
+    assert_eq!(out.written.len(), 2);
+    assert_eq!(out.deleted.len(), 2);
+    let next = remaining_items(&items, &chosen, hashes, &out);
+    assert_eq!(next.len(), 1);
+    assert!(!next[0].target.exists());
+    assert_eq!(fs::read(dcim.join("DSC00002.JPG")).unwrap(), b"DSC00002.JPG");
 }
 
 #[test]
@@ -882,6 +981,17 @@ fn history(app: AppHandle) -> Result<Vec<Run>, String> {
     Ok(out)
 }
 #[tauri::command]
+fn open_heif_store() -> Result<(), String> {
+    let explorer = PathBuf::from(std::env::var_os("SystemRoot").ok_or("找不到系统目录")?)
+        .join("explorer.exe");
+    std::process::Command::new(explorer)
+        .arg("ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG")
+        .spawn()
+        .map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
 fn open_folder(root: PathBuf) -> Result<(), String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("目标目录尚未创建".into());
@@ -915,8 +1025,18 @@ async fn eject(app: AppHandle, id: String) -> Result<(), String> {
     .await
 }
 pub fn run() {
+    let mode = std::env::args_os().nth(1);
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--uhdr-license")) {
+        println!("{}", hdr::NOTICE);
+        return;
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--uhdr-encode-stdio")) {
+        if hdr::worker().is_err() { std::process::exit(1); }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("alphavideo", video::protocol)
         .manage(Session {
             local_only: std::env::args_os().any(|arg| arg == "--local-only"),
             ..Session::default()
@@ -935,6 +1055,7 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::Destroyed = event {
+                if let Ok(mut video) = window.state::<Session>().video.lock() { *video=None; }
                 if let Some(viewer) = window.get_webview_window("viewer") {
                     let _ = viewer.close();
                 }
@@ -949,8 +1070,21 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            hdr::thumbnail_info,
+            hdr::hdr_index,
+            hdr::queue::hdr_original,
+            hdr::hdr_folder,
+            hdr::hdr_plan,
+            hdr::hdr_enqueue,
+            hdr::queue::hdr_status,
+            hdr::queue::hdr_control,
+            hdr::queue::hdr_preview,
+            hdr::queue::hdr_reveal,
             actions::removal::prepare_removal,
             actions::removal::remove_photo,
+            actions::undo::undo_removal,
+            actions::removal::prepare_source_batch,
+            actions::removal::remove_source_batch,
             actions::removal::open_recovery,
             actions::recycle_preflight,
             actions::recycle_photos,
@@ -967,6 +1101,13 @@ pub fn run() {
             studio::save_photo,
             studio::batch_edit,
             catalog::play_video,
+            video::open_video,
+            video::video_info,
+            #[cfg(windows)]
+            video::original_start,
+            #[cfg(windows)]
+            video::original_control,
+            video::close_video,
             catalog::original,
             catalog::thumbnail_cache,
             studio::set_viewer_protection,
@@ -983,6 +1124,7 @@ pub fn run() {
             library,
             cancel,
             history,
+            open_heif_store,
             open_folder,
             eject
         ])

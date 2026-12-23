@@ -155,9 +155,20 @@ fn move_source(
     known: &HashMap<String, Card>,
     root: &Path,
     cancel: &AtomicBool,
-) -> Result<(), String> {
-    let (item, source) = plan
-        .items
+) -> Result<Option<undo::Entry>, String> {
+    move_items(plan, &plan.items, group, checked, known, root, cancel)
+}
+
+fn move_items(
+    plan: &Plan,
+    items: &[Item],
+    group: usize,
+    checked: &CheckedFile,
+    known: &HashMap<String, Card>,
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<undo::Entry>, String> {
+    let (item, source) = items
         .iter()
         .filter(|i| i.group == group)
         .find_map(|i| {
@@ -167,7 +178,7 @@ fn move_source(
                 .find(|(m, s)| {
                     m.path == checked.path
                         && **s == checked.stamp
-                        && matches!(m.kind.as_str(), "jpg" | "raw" | "heif")
+                        && matches!(m.kind.as_str(), "jpg" | "raw" | "heif" | "video")
                 })
                 .map(|(m, _)| (i, m))
         })
@@ -215,6 +226,11 @@ fn move_source(
     one.target = dir.join(&source.name);
     one.action = "new".into();
     one.expected = None;
+    let folder = source
+        .path
+        .parent()
+        .and_then(|path| undo::folder_id(path).ok());
+    let saved = one.target.clone();
     let mut outcome = Outcome::default();
     let result = engine::execute_verified(
         std::slice::from_ref(card),
@@ -233,7 +249,7 @@ fn move_source(
     if outcome.deleted != [source.path.clone()] {
         return Err(STALE.into());
     }
-    Ok(())
+    Ok(folder.and_then(|id| undo::Entry::source(&source.path, id, &saved, card).ok()))
 }
 
 #[tauri::command]
@@ -262,6 +278,7 @@ pub(in crate::app) async fn remove_photo(
         validate_window(&app, window.label(), &req.token, req.group)?;
         let selected = req.choices.get(choice).ok_or(STALE)?;
         let library = req.token.starts_with("library-");
+        let mut saved = Vec::new();
         let result = if library {
             let files = library_files(&app, &req.token, req.group, &req.ids)?;
             if &files != selected || job.1.load(Ordering::Relaxed) {
@@ -269,7 +286,7 @@ pub(in crate::app) async fn remove_photo(
             }
             #[cfg(windows)]
             {
-                let attempt = platform::recycle(&files);
+                let attempt = platform::recycle(&files, &mut saved);
                 if attempt.moved == files.len() {
                     Ok(())
                 } else {
@@ -289,14 +306,14 @@ pub(in crate::app) async fn remove_photo(
                 .filter(|p| p.token == req.token)
                 .ok_or(STALE)?;
             let known = session.cards.lock().map_err(err)?;
-            move_source(
+            saved.extend(move_source(
                 plan,
                 req.group,
                 selected.first().ok_or(STALE)?,
                 &known,
                 &recovery_root(&app)?,
                 &job.1,
-            )?;
+            )?);
             *current = None;
             Ok(())
         };
@@ -304,8 +321,188 @@ pub(in crate::app) async fn remove_photo(
             cache.clear();
         }
         drop(job);
-        let _ = app.emit_to("main", "photo-removed", (library, result.is_ok()));
+        let receipt = undo::remember(&session, saved);
+        let _ = app.emit_to("main", "photo-removed", (library, result.is_ok(), receipt));
         result
+    })
+    .await
+}
+
+pub(in crate::app) struct Batch {
+    id: String,
+    token: String,
+    created: std::time::Instant,
+    files: Vec<(usize, CheckedFile)>,
+}
+
+#[derive(Serialize)]
+pub(in crate::app) struct BatchPreview {
+    confirmation: String,
+    paths: Vec<PathBuf>,
+    protected: usize,
+}
+
+#[derive(Serialize)]
+pub(in crate::app) struct BatchResult {
+    undo: Option<String>,
+    moved: usize,
+    error: Option<String>,
+}
+
+// Only the active scan can supply paths. One request always targets one card.
+// Keep a protected RAW+JPG pair together and leave indexes and sidecars alone.
+fn batch_files(
+    plan: &Plan,
+    groups: &[usize],
+    card: &str,
+) -> Result<(Vec<(usize, CheckedFile)>, usize), String> {
+    let ids: HashSet<_> = groups.iter().copied().collect();
+    if ids.is_empty() || ids.len() != groups.len() || !plan.cards.iter().any(|c| c.id == card) {
+        return Err(STALE.into());
+    }
+    let mut found = HashSet::new();
+    let mut locked = HashSet::new();
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for (index, item) in plan
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| ids.contains(&i.group))
+    {
+        if item.sources.len() != item.stamps.len() {
+            return Err(STALE.into());
+        }
+        for (m, stamp) in item.sources.iter().zip(&item.stamps) {
+            if m.card != card || !matches!(m.kind.as_str(), "jpg" | "raw" | "heif" | "video") {
+                continue;
+            }
+            if !seen.insert(&m.path) || engine::photo_stamp(&m.path)? != *stamp {
+                return Err(STALE.into());
+            }
+            found.insert(item.group);
+            if m.readonly || regular_file(&m.path)?.permissions().readonly() {
+                locked.insert(item.group);
+            }
+            files.push((
+                index,
+                CheckedFile {
+                    path: m.path.clone(),
+                    stamp: stamp.clone(),
+                },
+            ));
+        }
+    }
+    if found != ids {
+        return Err(STALE.into());
+    }
+    let total = files.len();
+    files.retain(|(i, _)| !locked.contains(&plan.items[*i].group));
+    let skipped = total - files.len();
+    Ok((files, skipped))
+}
+
+#[tauri::command]
+pub(in crate::app) async fn prepare_source_batch(
+    app: AppHandle,
+    window: WebviewWindow,
+    token: String,
+    card: String,
+    groups: Vec<usize>,
+) -> Result<BatchPreview, String> {
+    if window.label() != "main" {
+        return Err(STALE.into());
+    }
+    let plan = lookup(&app, &token)?;
+    blocking(move || {
+        let session = app.state::<Session>();
+        let (files, protected) = batch_files(&plan, &groups, &card)?;
+        let confirmation = format!(
+            "source-batch-{}",
+            session.seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let paths = files.iter().map(|(_, f)| f.path.clone()).collect();
+        *session.batch_removal.lock().map_err(err)? = Some(Batch {
+            id: confirmation.clone(),
+            token,
+            created: std::time::Instant::now(),
+            files,
+        });
+        Ok(BatchPreview {
+            confirmation,
+            paths,
+            protected,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(in crate::app) async fn remove_source_batch(
+    app: AppHandle,
+    window: WebviewWindow,
+    confirmation: String,
+) -> Result<BatchResult, String> {
+    if window.label() != "main" {
+        return Err(STALE.into());
+    }
+    let job = Job::start(&app)?;
+    blocking(move || {
+        let session = app.state::<Session>();
+        let batch = {
+            let mut pending = session.batch_removal.lock().map_err(err)?;
+            if !pending.as_ref().is_some_and(|p| p.id == confirmation) {
+                return Err(STALE.into());
+            }
+            pending.take().ok_or(STALE)?
+        };
+        if batch.files.is_empty() || batch.created.elapsed().as_secs() >= 300 {
+            return Err(STALE.into());
+        }
+        let mut current = session.plan.lock().map_err(err)?;
+        let plan = current
+            .as_ref()
+            .filter(|p| p.token == batch.token)
+            .ok_or(STALE)?;
+        let root = recovery_root(&app)?;
+        let known = session.cards.lock().map_err(err)?.clone();
+        let mut saved = Vec::new();
+        let mut progress = undo::Progress::new(&app, &confirmation, batch.files.len());
+        let mut result = BatchResult {
+            undo: None,
+            moved: 0,
+            error: None,
+        };
+        for (index, checked) in batch.files {
+            let item = &plan.items[index];
+            match move_items(
+                plan,
+                std::slice::from_ref(item),
+                item.group,
+                &checked,
+                &known,
+                &root,
+                &job.1,
+            ) {
+                Ok(entry) => saved.extend(entry),
+                Err(e) => {
+                    result.error = Some(e);
+                    break;
+                }
+            }
+            result.moved += 1;
+            progress.update(result.moved, &checked.path);
+        }
+        result.undo = undo::remember(&session, saved);
+        *current = None;
+        drop(current);
+        if let Ok(mut cache) = session.index.lock() {
+            cache.clear();
+        }
+        drop(job);
+        // The caller reports partial success and errors, without the single-file toast.
+        let _ = app.emit_to("main", "photo-removed", (false, false));
+        Ok(result)
     })
     .await
 }
@@ -343,6 +540,49 @@ mod tests {
         let choices = source_choices(&plan, plan.items[0].group).unwrap();
         assert_eq!(choices.len(), 2);
         (plan, known, choices.into_iter().flatten().collect())
+    }
+
+    #[test]
+    fn batch_requires_one_card_and_exact_groups_and_skips_locked_pairs() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut plan, known, _) = fixture(temp.path());
+        let group = plan.items[0].group;
+        let card = plan.cards[0].id.clone();
+        let backup = plan.cards[1].root.join("DCIM/TEST.JPG");
+        assert!(batch_files(&plan, &[group, group], &card).is_err());
+        assert!(batch_files(&plan, &[group + 1], &card).is_err());
+        assert!(batch_files(&plan, &[group], "unknown").is_err());
+        let mut raw = plan.items[0].clone();
+        let mut source = raw.sources.iter().find(|m| m.card == card).unwrap().clone();
+        source.name = "TEST.ARW".into();
+        source.path.set_file_name(&source.name);
+        source.kind = "raw".into();
+        fs::write(&source.path, b"raw").unwrap();
+        source.size = fs::metadata(&source.path).unwrap().len();
+        source.readonly = true;
+        raw.stamps = vec![engine::photo_stamp(&source.path).unwrap()];
+        raw.sources = vec![source];
+        plan.items.push(raw);
+        let (files, skipped) = batch_files(&plan, &[group], &card).unwrap();
+        assert!(files.is_empty());
+        assert_eq!(skipped, 2);
+        plan.items.last_mut().unwrap().sources[0].readonly = false;
+        let (files, skipped) = batch_files(&plan, &[group], &card).unwrap();
+        assert_eq!((files.len(), skipped), (2, 0));
+        for (i, checked) in files {
+            move_items(
+                &plan,
+                &plan.items[i..=i],
+                group,
+                &checked,
+                &known,
+                &temp.path().join(RECOVERY),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(!checked.path.exists());
+        }
+        assert_eq!(fs::read(backup).unwrap(), b"image");
     }
 
     #[test]

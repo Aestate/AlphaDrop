@@ -9,7 +9,7 @@ pub(crate) fn thumbnail(_path: &Path) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_thumbnail::thumbnail;
+pub(crate) use windows_thumbnail::{local_path, thumbnail};
 
 #[cfg(windows)]
 mod windows_thumbnail {
@@ -63,7 +63,7 @@ mod windows_thumbnail {
         Ok(jpeg)
     }
 
-    fn local_path(path: &Path) -> Result<Vec<u16>, String> {
+    pub(crate) fn local_path(path: &Path) -> Result<Vec<u16>, String> {
         let absolute = path::absolute(path).map_err(|error| error.to_string())?;
         let Some(Component::Prefix(prefix)) = absolute.components().next() else {
             return Err("视频缩略图需要本地文件路径".into());

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -41,15 +41,6 @@ export function ImportHistory({ ui }: { ui: Workspace }) {
       );
     });
   }, [ui.records, query, onlyMedia, language]);
-  const focus = useCallback((row: HTMLDetailsElement | null) => {
-    if (!row) return;
-    row.open = true;
-    requestAnimationFrame(() => {
-      if (!row.isConnected) return;
-      row.scrollIntoView({ block: "center" });
-      row.querySelector("summary")?.focus({ preventScroll: true });
-    });
-  }, []);
   const today = stamp(new Date().toISOString()).day;
   return (
     <Modal title={t("导入历史")} onClose={ui.closeModal} wide>
@@ -81,7 +72,6 @@ export function ImportHistory({ ui }: { ui: Workspace }) {
       )}
       <div className="max-h-[56vh] overflow-auto pr-1">
         {rows.map(({ run, key, day, time, summary, count }, i) => {
-          const selected = ui.historyFocus === key;
           const profile = ui.settings.profiles.find(
             (p) => rootKey(p.root) === rootKey(run.root),
           );
@@ -93,16 +83,8 @@ export function ImportHistory({ ui }: { ui: Workspace }) {
                   {day}
                 </h3>
               )}
-              <div
-                className={
-                  "relative rounded-xl border " +
-                  (selected
-                    ? "border-[var(--muted)] bg-[var(--card)]"
-                    : "border-[var(--line)]")
-                }
-              >
+              <div className="relative rounded-xl border border-[var(--line)]">
                 <details
-                  ref={selected ? focus : undefined}
                   className="history-row group/history"
                   data-run={key}
                 >

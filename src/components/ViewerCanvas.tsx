@@ -1,12 +1,12 @@
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { PointerEvent, MouseEvent } from "react";
+import type { PointerEvent, CSSProperties } from "react";
 import { call, errorText } from "../types";
 import { t } from "../i18n";
 
 export type PreviewCache = Map<string, Promise<string>>;
 export type ViewState = {
-  zoom: "fit" | "original" | number;
+  zoom: "fit" | "original" | "pixels" | number;
   x: number;
   y: number;
 };
@@ -35,20 +35,37 @@ export function requestPreview(
 
 export function usePreview(cache: PreviewCache, token: string, group: number) {
   const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     let live = true;
     requestPreview(cache, token, group)
       .then((preview) => {
-        if (live) setUrl(preview);
+        if (live) { setError(null); setUrl(preview); }
       })
-      .catch(() => {
-        if (live) setUrl("");
+      .catch((reason) => {
+        if (live) { setUrl(""); setError(reason); }
       });
     return () => {
       live = false;
     };
   }, [cache, group, token]);
-  return url;
+  return { url, error };
+}
+
+export function heifExtensionRequired(error: unknown) {
+  return String(error).includes("HEIF_EXTENSION_REQUIRED");
+}
+
+export function HeifExtensionHelp() {
+  return (
+    <button type="button" title={t("请检查文件是否完整，或在 Microsoft Store 获取 HEIF 图像扩展")}
+      onClick={(event) => {
+        event.stopPropagation();
+        void call("open_heif_store");
+      }}>
+      {t("下载 HEIF 图像扩展")}
+    </button>
+  );
 }
 
 export function useOriginal(
@@ -58,15 +75,20 @@ export function useOriginal(
   raw: boolean,
 ) {
   const [windowsRaw, setWindowsRaw] = useState(false);
-  const [url, setUrl] = useState("");
+  // PhotoView is keyed by token + group. Keep one decoded source per mounted
+  // pane through fit, wheel and 1:1 changes, including an in-flight request.
+  const [retained, setRetained] = useState(false);
+  const requested = enabled || retained;
+  const [source, setSource] = useState<{ url: string; size: Measurement }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
-    setUrl("");
+    setSource(undefined);
     setError(null);
-    setLoading(enabled);
+    setLoading(requested);
     setWindowsRaw(false);
-    if (!enabled) return;
+    if (!requested) return;
+    setRetained(true);
     let live = true;
     let objectUrl = "";
     async function load() {
@@ -86,17 +108,26 @@ export function useOriginal(
       return call<ArrayBuffer>("original", { token, group });
     }
     load()
-      .then((bytes) => {
+      .then(async (bytes) => {
         if (!live) return;
         if (!(bytes instanceof ArrayBuffer) || !bytes.byteLength)
           throw new Error("原片数据无效");
         objectUrl = URL.createObjectURL(
           new Blob([bytes], { type: "image/jpeg" }),
         );
-        setUrl(objectUrl);
+        // Leave the preview on screen until both pixels and dimensions are ready.
+        const decoded = new Image();
+        decoded.src = objectUrl;
+        await decoded.decode();
+        if (live) setSource({
+          url: objectUrl,
+          size: { width: decoded.naturalWidth, height: decoded.naturalHeight },
+        });
       })
       .catch((reason) => {
-        if (live) setError(reason);
+        if (!live) return;
+        setRetained(false);
+        setError(reason);
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -105,10 +136,12 @@ export function useOriginal(
       live = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [enabled, group, token, raw]);
+  }, [requested, group, token, raw]);
   return {
     windowsRaw,
-    url: enabled ? url : "",
+    heifError: enabled && heifExtensionRequired(error),
+    url: source?.url ?? "",
+    size: source?.size,
     loading: enabled && loading,
     error:
       enabled && error
@@ -125,7 +158,10 @@ type PhotoCanvasProps = {
   view: ViewState;
   setView: (view: ViewState) => void;
   onImageError?: () => void;
-  onSize?: (width: number, height: number) => void;
+  originalSize?: Measurement;
+  onZoom?: (percentage: number | undefined) => void;
+  fullResolution: boolean;
+  displayStyle?: CSSProperties;
 };
 
 export function PhotoCanvas({
@@ -135,7 +171,10 @@ export function PhotoCanvas({
   view,
   setView,
   onImageError,
-  onSize,
+  originalSize,
+  onZoom,
+  fullResolution,
+  displayStyle,
 }: PhotoCanvasProps) {
   const frame = useRef<HTMLDivElement>(null);
   const wheel = useRef<(event: WheelEvent) => void>(() => {});
@@ -143,6 +182,8 @@ export function PhotoCanvas({
   const [image, setImage] = useState<Measurement & { url: string }>();
   const drag = useRef<{
     id: number;
+    moved: boolean;
+    hold: number;
     startX: number;
     startY: number;
     x: number;
@@ -159,6 +200,14 @@ export function PhotoCanvas({
         ratio: window.devicePixelRatio || 1,
       });
     }
+    let resolution: MediaQueryList;
+    function monitorRatio() {
+      resolution?.removeEventListener("change", monitorRatio);
+      resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      resolution.addEventListener("change", monitorRatio);
+      measure();
+    }
+    monitorRatio();
     const resize = new ResizeObserver(measure);
     resize.observe(element);
     measure();
@@ -167,21 +216,29 @@ export function PhotoCanvas({
     window.addEventListener("resize", measure);
     return () => {
       resize.disconnect();
+      resolution?.removeEventListener("change", monitorRatio);
       element.removeEventListener("wheel", zoom);
       window.removeEventListener("resize", measure);
     };
   }, []);
 
-  const loaded = image && image.url === url ? image : undefined;
+  const loaded = originalSize ?? (image?.url === url ? image : undefined);
   const rotated = angle % 180 !== 0;
   const width = (rotated ? loaded?.height : loaded?.width) || 1;
   const height = (rotated ? loaded?.width : loaded?.height) || 1;
   const fit = Math.min(viewport.width / width, viewport.height / height) || 1;
+  // The last stop is a whole number of physical display pixels per image pixel.
+  // Even small images should have room to zoom beyond the 2x click shortcut.
+  const pixelScale = Math.max(12, Math.ceil(3 * fit * viewport.ratio)) / viewport.ratio;
+  const pixelGrid = !!loaded && fullResolution && view.zoom === "pixels";
   const getScale = (zoom: ViewState["zoom"]) => {
+    if (zoom === "pixels") return pixelScale;
     if (zoom === "original") return 1 / viewport.ratio;
     return zoom === "fit" ? fit : zoom * fit;
   };
   const scale = getScale(view.zoom);
+  const percentage = loaded ? Math.round(scale * viewport.ratio * 1000) / 10 : undefined;
+  useEffect(() => { onZoom?.(percentage); }, [onZoom, percentage]);
   const bounds = (factor: number) => ({
     x: Math.max(0, (width * factor - viewport.width) / 2),
     y: Math.max(0, (height * factor - viewport.height) / 2),
@@ -198,12 +255,15 @@ export function PhotoCanvas({
   const pannable = !!loaded && (limits.x > 0 || limits.y > 0);
   const center = (frameSize: number, imageSize: number, shift: number) => {
     const position = frameSize / 2 + shift;
-    if (view.zoom !== "original") return position;
+    if (view.zoom !== "original" && !pixelGrid) return position;
     const half = (imageSize * scale) / 2;
     return (
       Math.round((position - half) * viewport.ratio) / viewport.ratio + half
     );
   };
+
+  const cx = center(viewport.width, width, offset.x);
+  const cy = center(viewport.height, height, offset.y);
 
   function zoomAt(zoom: ViewState["zoom"], clientX: number, clientY: number) {
     const rect = frame.current!.getBoundingClientRect();
@@ -230,56 +290,65 @@ export function PhotoCanvas({
     if (!delta) return;
     const multiplier = Math.exp(Math.max(-1, Math.min(1, -delta / 390)));
     const minimum = Math.min(1, scale / fit);
-    const zoom = Math.max(minimum, Math.min(12, (scale / fit) * multiplier));
+    const zoom = Math.max(minimum, (scale / fit) * multiplier);
+    const atLimit = zoom * fit >= pixelScale - 1e-6;
     zoomAt(
-      Math.abs(zoom - 1) < 0.001 ? "fit" : zoom,
+      atLimit ? "pixels" : Math.abs(zoom - 1) < 0.001 ? "fit" : zoom,
       event.clientX,
       event.clientY,
     );
   };
 
+  useEffect(() => () => {
+    window.clearTimeout(drag.current?.hold);
+    drag.current = undefined;
+  }, [url]);
+
   function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (!pannable || event.button !== 0) return;
-    drag.current = {
-      id: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      ...offset,
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setDragging(true);
+    if (!loaded || event.button !== 0 || !event.isPrimary || !(event.target instanceof HTMLImageElement)) return;
+    const id = event.pointerId;
+    const hold = pannable ? window.setTimeout(() => {
+      if (drag.current?.id !== id) return;
+      drag.current.moved = true;
+      setDragging(true);
+    }, 200) : 0;
+    drag.current = { id, hold, moved: false, startX: event.clientX, startY: event.clientY, ...offset };
+    event.currentTarget.setPointerCapture(id);
   }
 
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
     const active = drag.current;
     if (!active || active.id !== event.pointerId) return;
-    setView({
-      zoom: view.zoom,
-      ...clamp(
-        active.x + event.clientX - active.startX,
-        active.y + event.clientY - active.startY,
-        scale,
-      ),
-    });
+    const dx = event.clientX - active.startX;
+    const dy = event.clientY - active.startY;
+    if (!active.moved && Math.hypot(dx, dy) < 5) return;
+    active.moved = true;
+    if (!pannable) return;
+    setDragging(true);
+    setView({ zoom: view.zoom, ...clamp(active.x + dx, active.y + dy, scale) });
   }
 
-  function stopDrag() {
+  function stopDrag(event: PointerEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (!active || active.id !== event.pointerId) return;
+    window.clearTimeout(active.hold);
     drag.current = undefined;
     setDragging(false);
-  }
-
-  function onClick(event: MouseEvent<HTMLImageElement>) {
+    if (event.type !== "pointerup" || active.moved) return;
     if (view.zoom === "fit") zoomAt(2, event.clientX, event.clientY);
+    else setView(fitView);
   }
 
   return (
     <div
       ref={frame}
       className="viewer-canvas"
+      data-ready={!!loaded && !!viewport.width}
       data-pannable={pannable}
       data-dragging={dragging}
       onPointerDown={startDrag}
       onPointerMove={moveDrag}
+      onPointerUp={stopDrag}
       onLostPointerCapture={stopDrag}
       onPointerCancel={stopDrag}
     >
@@ -292,40 +361,63 @@ export function PhotoCanvas({
       ) : url ? (
         <div
           className="viewer-canvas-center"
-          style={{
-            left: center(viewport.width, width, offset.x),
-            top: center(viewport.height, height, offset.y),
-          }}
+          style={{ left: cx, top: cy }}
         >
           <img
-            key={url}
             alt={name}
             src={url}
             draggable={false}
             className={view.zoom === "fit" ? "viewer-canvas-fit" : undefined}
             style={{
+              ...displayStyle,
+              imageRendering: pixelGrid ? "pixelated" : "auto",
               width: (loaded?.width || 1) * scale,
               height: (loaded?.height || 1) * scale,
               transform: "rotate(" + angle + "deg)",
             }}
             onLoad={(event) => {
               const img = event.currentTarget;
-              onSize?.(img.naturalWidth, img.naturalHeight);
+              if (originalSize) return;
               setImage({
                 width: img.naturalWidth,
                 height: img.naturalHeight,
                 url,
               });
             }}
-            onClick={onClick}
             onError={onImageError}
           />
         </div>
       ) : (
-        <p className="muted viewer-canvas-status">{t("无可用预览")}</p>
+        <p className="muted viewer-canvas-status">
+          {t(/\.(?:hif|heif|heic)$/i.test(name) ? "无法读取 HEIF 照片" : "无可用预览")}
+        </p>
+      )}
+      {pixelGrid && (
+        <PixelGrid left={cx - width * scale / 2} top={cy - height * scale / 2}
+          width={width * scale} height={height * scale} step={scale}
+          ratio={viewport.ratio} />
       )}
     </div>
   );
+}
+
+// A viewport-sized overlay, even for a 61 MP photo. Right-angle rotations swap
+// the image bounds, so the pattern origin always follows the visible pixel edges.
+function PixelGrid({ left, top, width, height, step, ratio }: {
+  left: number; top: number; width: number; height: number; step: number; ratio: number;
+}) {
+  const line = 1 / ratio;
+  const x = Math.max(0, left);
+  const y = Math.max(0, top);
+  const stripe = (direction: string) =>
+    `linear-gradient(to ${direction}, #fff5 ${line}px, #0002 ${line}px, #0002 ${2 * line}px, transparent ${2 * line}px)`;
+  return <div className="viewer-pixel-grid" aria-hidden="true" style={{
+    left: x, top: y, right: 0, bottom: 0,
+    maxWidth: width + left - x, maxHeight: height + top - y,
+    backgroundImage: `${stripe("right")}, ${stripe("bottom")}`,
+    backgroundSize: `${step}px ${step}px`,
+    backgroundPosition: `${(left - x) % step}px ${(top - y) % step}px`,
+  }} />;
 }
 
 export function PreviewHistogram({ url }: { url: string | null }) {

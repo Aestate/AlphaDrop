@@ -14,7 +14,7 @@ fn supported(path: &Path) -> bool {
             .is_some_and(|ext| {
                 matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "arw" | "hif" | "heif"
+                    "jpg" | "jpeg" | "arw" | "hif" | "heif" | "heic"
                 )
             })
 }
@@ -133,12 +133,11 @@ pub(super) async fn original(
     .await
 }
 
-#[tauri::command]
-pub(super) async fn play_video(app: AppHandle, token: String, group: usize) -> Result<(), String> {
+pub(super) fn video_path(app: &AppHandle, token: &str, group: usize) -> Result<PathBuf, String> {
     let path = if token.starts_with("library-") {
-        photo_paths(&app, &token, group)?.into_iter().next()
+        photo_paths(app, token, group)?.into_iter().next()
     } else {
-        lookup(&app, &token)?
+        lookup(app, token)?
             .items
             .iter()
             .filter(|i| i.group == group)
@@ -152,6 +151,12 @@ pub(super) async fn play_video(app: AppHandle, token: String, group: usize) -> R
     if !path.is_file() {
         return Err("视频已移动，请刷新".into());
     }
+    Ok(path)
+}
+
+#[tauri::command]
+pub(super) async fn play_video(app: AppHandle, token: String, group: usize) -> Result<(), String> {
+    let path = video_path(&app, &token, group)?;
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -197,6 +202,9 @@ pub(super) async fn play_video(app: AppHandle, token: String, group: usize) -> R
 }
 #[tauri::command]
 pub(super) async fn thumbnail_cache(app: AppHandle, clear: bool) -> Result<u64, String> {
+    if clear {
+        app.state::<Session>().previews.clear();
+    }
     let base = data(&app)?.join("thumbnail-cache");
     blocking(move || crate::thumb_cache::manage(&base, clear)).await
 }

@@ -30,6 +30,8 @@ import { call, errorText, size } from "../types";
 import { locale, t } from "../i18n";
 import {
   fitView,
+  heifExtensionRequired,
+  HeifExtensionHelp,
   PhotoCanvas,
   PreviewHistogram,
   requestPreview,
@@ -38,8 +40,10 @@ import {
 } from "./ViewerCanvas";
 import type { PreviewCache, ViewState } from "./ViewerCanvas";
 import { usePhotoEdits } from "./ViewerEdits";
-import type { Details, PhotoUpdate } from "./ViewerEdits";
+import { HdrDisplayControls, useHdrDisplay } from "./HdrDisplay";
+import type { PhotoUpdate } from "./ViewerEdits";
 import { PhotoMenu, type MenuTarget } from "./PhotoMenu";
+import { slidePhoto } from "./slidePhoto";
 import "./Viewer.css";
 
 type Photo = { id: number; name: string };
@@ -85,14 +89,43 @@ export function Viewer({
   ) : null;
 }
 
+function useViewerPanel(key: string, initial: boolean) {
+  const [visible, setVisible] = useState(() => {
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved === "true" || saved === "false") return saved === "true";
+    } catch {
+      // The viewer also works when WebView storage is disabled.
+    }
+    return initial;
+  });
+  const toggle = () => {
+    setVisible(!visible);
+    try {
+      localStorage.setItem(key, String(!visible));
+    } catch {
+      // Keep the change for this window.
+    }
+  };
+  return [visible, toggle] as const;
+}
+
 export function ViewerWindow() {
   const language = locale();
   const [selection, setSelection] = useState<Selection>();
-  const [info, setInfo] = useState(true);
-  const [histogram, setHistogram] = useState(false);
+  const [info, toggleInfo] = useViewerPanel("alphadrop.viewer.info", true);
+  const [histogram, toggleHistogram] = useViewerPanel("alphadrop.viewer.histogram", false);
   const [error, setError] = useState<unknown>(null);
   const current = useRef<Selection>();
   const actions = useRef<PhotoActions>(null);
+  const comparisonActions = useRef<PhotoActions>(null);
+  const [activeSide, setActiveSide] = useState<"left" | "right">("left");
+  const [compareView, setCompareView] = useState<ViewState>(fitView);
+  const [compareOriginalMode, setCompareOriginalMode] = useState(false);
+  async function flushBoth() {
+    const saved = await Promise.all([actions.current?.flush(), comparisonActions.current?.flush()]);
+    return saved.every((result) => result !== false);
+  }
   const cache = useRef<PreviewCache>(new Map());
   const transitioning = useRef<Promise<void>>();
   const closing = useRef(false);
@@ -109,7 +142,7 @@ export function ViewerWindow() {
       const focused = document.activeElement;
       if (focused instanceof HTMLInputElement) focused.blur();
       await Promise.resolve();
-      if (actions.current && !(await actions.current.flush())) return;
+      if (!(await flushBoth())) return;
       await action();
     })()
       .catch(setError)
@@ -138,10 +171,6 @@ export function ViewerWindow() {
   }, [language]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = "dark";
-    void getCurrentWindow()
-      .setTheme("dark")
-      .catch((e) => setError(e));
     let live = true;
     let revision = 0;
     async function refresh() {
@@ -188,21 +217,21 @@ export function ViewerWindow() {
   const second = photos[secondIndex];
 
   function move(delta: number) {
-    const next = photos[index + delta];
+    const target = index + delta === secondIndex ? index + 2 * delta : index + delta;
+    const next = photos[target];
     if (!next) return;
-    transition(() => {
-      select({
-        ...selection!,
-        index: index + delta,
-        compare: next.id === compare ? photo.id : compare,
-      });
-    });
+    transition(() => slidePhoto(delta, false, () => select({ ...selection!, index: target })));
   }
 
   function toggleCompare() {
     const neighbor = photos[index + 1] ?? photos[index - 1];
-    if (neighbor)
-      select({ ...selection!, compare: second ? null : neighbor.id });
+    if (neighbor || second)
+      transition(() => {
+        setActiveSide("left");
+        setCompareView(fitView);
+        setCompareOriginalMode(false);
+        select({ ...selection!, compare: second ? null : neighbor!.id });
+      });
   }
 
   function comparisonIndex(delta: number) {
@@ -212,7 +241,8 @@ export function ViewerWindow() {
 
   function moveComparison(delta: number) {
     const target = comparisonIndex(delta);
-    if (photos[target]) select({ ...selection!, compare: photos[target].id });
+    if (photos[target]) transition(() =>
+      slidePhoto(delta, true, () => select({ ...selection!, compare: photos[target].id })));
   }
 
   return (
@@ -221,8 +251,8 @@ export function ViewerWindow() {
       key={token + ":" + photo.id}
       token={token}
       photo={photo}
-      next={photos[index + 1]}
-      previous={photos[index - 1]}
+      next={photos[index + 1 === secondIndex ? index + 2 : index + 1]}
+      previous={photos[index - 1 === secondIndex ? index - 2 : index - 1]}
       index={index}
       count={photos.length}
       cache={cache.current}
@@ -230,23 +260,50 @@ export function ViewerWindow() {
       move={move}
       close={close}
       info={info}
-      toggleInfo={() => setInfo((open) => !open)}
+      toggleInfo={toggleInfo}
       histogram={histogram}
-      toggleHistogram={() => setHistogram((open) => !open)}
+      toggleHistogram={toggleHistogram}
       comparison={
         second && (
-          <Comparison
+          <PhotoView
+            ref={comparisonActions}
+            paneOnly
+            comparing
+            active={activeSide === "right"}
+            activate={() => setActiveSide("right")}
+            sharedView={compareView}
+            setSharedView={setCompareView}
+            sharedOriginalMode={compareOriginalMode}
+            setSharedOriginalMode={setCompareOriginalMode}
+            beforeRemove={flushBoth}
             key={token + ":" + second.id}
             token={token}
             photo={second}
             cache={cache.current}
             move={moveComparison}
-            hasPrevious={comparisonIndex(-1) >= 0}
-            hasNext={comparisonIndex(1) < photos.length}
+            previous={photos[comparisonIndex(-1)]}
+            next={photos[comparisonIndex(1)]}
+            index={secondIndex}
+            count={photos.length}
+            close={close}
+            error=""
+            info={false}
+            toggleInfo={() => {}}
+            histogram={histogram}
+            toggleHistogram={toggleHistogram}
+            comparison={null}
+            toggleCompare={toggleCompare}
           />
         )
       }
       comparing={!!second}
+      active={!second || activeSide === "left"}
+      activate={() => setActiveSide("left")}
+      sharedView={second ? compareView : undefined}
+      setSharedView={setCompareView}
+      sharedOriginalMode={second ? compareOriginalMode : undefined}
+      setSharedOriginalMode={setCompareOriginalMode}
+      beforeRemove={flushBoth}
       toggleCompare={toggleCompare}
     />
   );
@@ -270,6 +327,14 @@ type PhotoViewProps = {
   comparison: React.ReactNode;
   comparing: boolean;
   toggleCompare: () => void;
+  paneOnly?: boolean;
+  active: boolean;
+  activate: () => void;
+  sharedView?: ViewState;
+  setSharedView: (view: ViewState) => void;
+  sharedOriginalMode?: boolean;
+  setSharedOriginalMode: (enabled: boolean) => void;
+  beforeRemove: () => Promise<boolean>;
 };
 
 const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
@@ -291,6 +356,14 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
     comparison,
     comparing,
     toggleCompare,
+    paneOnly = false,
+    active,
+    activate,
+    sharedView,
+    setSharedView,
+    sharedOriginalMode,
+    setSharedOriginalMode,
+    beforeRemove,
   },
   ref,
 ) {
@@ -302,25 +375,39 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
   const [menu, setMenu] = useState<MenuTarget>();
   const [menuError, setMenuError] = useState<unknown>();
   const [temporaryAngle, setTemporaryAngle] = useState(0);
-  const [view, setView] = useState<ViewState>(fitView);
-  const [originalMode, setOriginalMode] = useState(false);
+  const [localView, setLocalView] = useState<ViewState>(fitView);
+  const [localOriginalMode, setLocalOriginalMode] = useState(false);
+  const view = sharedView ?? localView;
+  const setView = sharedView ? setSharedView : setLocalView;
+  const originalMode = sharedOriginalMode ?? localOriginalMode;
+  const setOriginalMode = sharedOriginalMode !== undefined ? setSharedOriginalMode : setLocalOriginalMode;
   const [imageError, setImageError] = useState("");
   const [previewFailed, setPreviewFailed] = useState(false);
+  useEffect(() => {
+    if (comparing) setImageError("");
+  }, [comparing, originalMode]);
   const imeEnter = useRef(false);
-  const url = usePreview(cache, token, group);
+  const { url, error: previewError } = usePreview(cache, token, group);
+  const [percentage, setPercentage] = useState<number>();
   const raw = (details?.name ?? photo.name).toLowerCase().endsWith(".arw");
-  const original = useOriginal(token, group, originalMode, raw);
-  const [originalSize, setOriginalSize] = useState("");
+  const hdr = !!details?.hdr;
+  const heif = /\.(hif|heif|heic)$/i.test(details?.name ?? photo.name);
+  const original = useOriginal(token, group, originalMode || hdr, raw);
+  const originalSize = original.size && !imageError
+    ? original.size.width + " × " + original.size.height : "";
+  const hdrDisplay = useHdrDisplay(hdr, !!original.url && !!originalSize && !imageError, !!original.error || !!imageError);
   const originalKind = raw
     ? original.windowsRaw
       ? "Windows RAW"
       : t("ARW 内嵌预览")
-    : t("JPEG 原始尺寸");
+    : t(heif ? "HEIF 原始尺寸" : "JPEG 原始尺寸");
   const activeUrl =
     !imageError && original.url ? original.url : previewFailed ? "" : url;
   const angle = library ? (edits?.rotation ?? 0) : temporaryAngle;
   const zoomed = view.zoom !== "fit" || originalMode;
+  const heifError = original.heifError || heifExtensionRequired(previewError);
   const displayError =
+    (heifError ? t("请检查文件是否完整，或在 Microsoft Store 获取 HEIF 图像扩展") : "") ||
     editor.error ||
     original.error ||
     t(imageError) ||
@@ -352,15 +439,19 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
   }, [group, token]);
 
   useEffect(() => {
-    if (url === null) return;
-    const timer = window.setTimeout(() => {
+    if (!active) return;
+    // usePreview has issued the foreground request. Warm one neighbour at
+    // a time, dropping the remaining work on navigation or a pane switch.
+    let live = true;
+    async function warm() {
       for (const neighbor of [next, previous]) {
-        if (neighbor)
-          void requestPreview(cache, token, neighbor.id).catch(() => {});
+        if (!live) break;
+        if (neighbor) await requestPreview(cache, token, neighbor.id).catch(() => {});
       }
-    }, 135);
-    return () => window.clearTimeout(timer);
-  }, [cache, next, previous, token, url]);
+    }
+    void warm();
+    return () => { live = false; };
+  }, [active, cache, next, previous, token]);
 
   function changeRating(rating: number) {
     editor.change({ rating });
@@ -389,12 +480,11 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
   }
 
   function toggleOriginal() {
-    if (originalMode) {
+    if (originalMode && view.zoom === "original") {
       resetZoom();
       return;
     }
     setImageError("");
-    setOriginalSize("");
     setOriginalMode(true);
     setView({ ...fitView, zoom: "original" });
   }
@@ -409,7 +499,7 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
 
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
-      if (document.querySelector(".photo-menu, [data-photo-removal]")) return;
+      if (!active || document.querySelector(".photo-menu, [data-photo-removal]")) return;
       if (
         event.isComposing ||
         event.keyCode === 229 ||
@@ -441,7 +531,7 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
       } else if (!event.repeat && library && (key === "f" || key === "x")) {
         event.preventDefault();
         toggleFlag(key === "f" ? "favorite" : "reject");
-      } else if (!event.repeat && key === "i") {
+      } else if (!event.repeat && key === "i" && !comparing) {
         event.preventDefault();
         showInfo();
       }
@@ -450,17 +540,108 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
     return () => window.removeEventListener("keydown", keyboard);
   });
 
+  const stage = (
+        <main
+          className={`viewer-stage${paneOnly ? " viewer-comparison" : ""}${comparing ? " viewer-compare-stage" : ""}${comparing && active ? " viewer-compare-active" : ""}`}
+          aria-label={t(paneOnly ? "比较照片" : "当前照片")}
+          tabIndex={comparing ? 0 : undefined}
+          onPointerDownCapture={comparing ? activate : undefined}
+          onFocusCapture={comparing ? activate : undefined}
+          onWheelCapture={comparing ? activate : undefined}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (comparing) activate();
+            setMenuError(undefined);
+            if (details)
+              setMenu({ x: e.clientX, y: e.clientY, token, group, readonly: details.readonly });
+          }}
+        >
+          {menu && (
+            <PhotoMenu
+              target={menu}
+              onClose={() => setMenu(undefined)}
+              onError={setMenuError}
+              onLock={editor.toggleLock}
+              beforeRemove={beforeRemove}
+              onRemoved={close}
+            />
+          )}
+          <PhotoCanvas
+            onZoom={setPercentage}
+            originalSize={imageError ? undefined : original.size}
+            url={activeUrl}
+            fullResolution={!!original.url && !imageError}
+            displayStyle={hdrDisplay.style}
+            name={photo.name}
+            angle={angle}
+            view={
+              original.url && !imageError
+                ? view
+                : view.zoom === "original"
+                  ? fitView
+                  : view
+            }
+            setView={(nextView) => {
+              if (nextView.zoom === "fit") setOriginalMode(false);
+              else if (nextView.zoom === "pixels" ||
+                  (typeof nextView.zoom === "number" && nextView.zoom >= 3)) {
+                setOriginalMode(true);
+              }
+              setView(nextView);
+            }}
+            onImageError={() => {
+              if (original.url && !imageError)
+                setImageError("原片 JPEG 无法解码");
+              else setPreviewFailed(true);
+            }}
+          />
+          {hdr && <div className="viewer-hdr-display"><HdrDisplayControls display={hdrDisplay} /></div>}
+          <Navigation hasPrevious={!!previous} hasNext={!!next} move={move} comparison={paneOnly} />
+          <span className="viewer-stage-label" title={photo.name}>
+            {photo.name}{percentage !== undefined && " · " + percentage + "%"}
+            {raw && originalSize && !original.windowsRaw && " · " + originalKind}
+          </span>
+          {comparing && (
+            <ComparePhotoTools library={library} editor={editor} rotate={rotate} activeUrl={activeUrl} />
+          )}
+          {displayError && (
+            <div role="alert" className="viewer-alert">
+              <span>{displayError}</span>
+              {heifError && <HeifExtensionHelp />}
+              {editor.error && dirty && (
+                <button
+                  className="button subtle"
+                  onClick={() => void editor.flush()}
+                >
+                  {t("重试保存")}
+                </button>
+              )}
+            </div>
+          )}
+          {histogram && (
+            <section
+              className="viewer-histogram-panel"
+              aria-label={t("亮度直方图")}
+            >
+              <div>{t(hdr ? "基础预览亮度" : "预览亮度")}</div>
+              <PreviewHistogram url={previewFailed ? "" : url} />
+            </section>
+          )}
+        </main>
+  );
+  if (paneOnly) return stage;
+
   return (
     <div className="viewer-window">
       <header className="viewer-toolbar">
         <span className="muted viewer-source">
           {t(library ? "图库" : "来源卡")}
         </span>
-        <h1 title={photo.name}>{photo.name}</h1>
+        <h1 title={comparing ? undefined : photo.name}>{comparing ? t("并排比较") : photo.name}</h1>
         <span className="muted viewer-position">
-          {index + 1} / {count}
+          {!comparing && `${index + 1} / ${count}`}
         </span>
-        {library && (
+        {library && !comparing && (
           <div className="viewer-tool-group" aria-label={t("挑片标记")}>
             <button
               className={`icon-btn ${edits?.flag === "favorite" ? "active viewer-favorite" : ""}`}
@@ -488,7 +669,7 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
           </div>
         )}
         <div className="viewer-tool-group">
-          <button
+          {!comparing && <><button
             className="icon-btn"
             disabled={!activeUrl || !details || editor.locking}
             title={t(library ? "向左旋转" : "临时向左旋转")}
@@ -505,10 +686,10 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
             onClick={() => rotate(90)}
           >
             <RotateCw size={17} />
-          </button>
+          </button></>}
           <button
             className="icon-btn"
-            disabled={!activeUrl && !originalMode}
+            disabled={!comparing && !activeUrl && !originalMode}
             title={t(zoomed ? "适应窗口" : "放大")}
             aria-label={t(zoomed ? "适应窗口" : "放大")}
             onClick={zoom}
@@ -518,29 +699,19 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
           <button
             className={`icon-btn viewer-original ${originalMode ? "active" : ""}`}
             title={t(
-              raw
+              comparing ? "100% 原片" : raw
                 ? "100% 查看 · 优先使用 Windows RAW"
-                : "100% 查看 · JPEG 原始尺寸",
+                : heif ? "100% 查看 · HEIF 原始尺寸" : "100% 查看 · JPEG 原始尺寸",
             )}
             aria-label={t("100% 原片")}
-            aria-pressed={originalMode && !original.error && !imageError}
-            disabled={!details}
+            aria-pressed={originalMode && view.zoom === "original" && (comparing || (!original.error && !imageError))}
+            disabled={!comparing && !details}
             onClick={toggleOriginal}
           >
-            100%
+            {original.loading ? <LoaderCircle className="spin" size={14} aria-label={t("读取原片")} /> : "1:1"}
           </button>
         </div>
         <div className="viewer-tool-group">
-          <button
-            className={`icon-btn ${comparing ? "active" : ""}`}
-            title={t("并排比较")}
-            aria-label={t("并排比较")}
-            aria-pressed={comparing}
-            disabled={count < 2}
-            onClick={toggleCompare}
-          >
-            <Columns2 size={17} />
-          </button>
           <button
             className={`icon-btn ${histogram ? "active" : ""}`}
             title={t("亮度直方图")}
@@ -550,7 +721,7 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
           >
             <BarChart3 size={17} />
           </button>
-          <button
+          {!comparing && <button
             className={`icon-btn ${info ? "active" : ""}`}
             title={t("照片信息（I）")}
             aria-label={t("照片信息")}
@@ -558,107 +729,33 @@ const PhotoView = forwardRef<PhotoActions, PhotoViewProps>(function PhotoView(
             onClick={showInfo}
           >
             <Info size={17} />
+          </button>}
+        </div>
+        <div className="viewer-tool-group viewer-compare-action">
+          <button
+            className={`icon-btn ${comparing ? "active" : ""}`}
+            title={t(comparing ? "退出并排比较" : "并排比较")}
+            aria-label={t(comparing ? "退出并排比较" : "并排比较")}
+            aria-pressed={comparing}
+            disabled={count < 2}
+            onClick={toggleCompare}
+          >
+            <Columns2 size={17} />
+            <span className="viewer-compare-text">{t(comparing ? "退出并排比较" : "并排比较")}</span>
           </button>
         </div>
       </header>
-      <div className="viewer-body">
-        <main
-          className="viewer-stage"
-          aria-label={t("当前照片")}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenuError(undefined);
-            if (details)
-              setMenu({
-                x: e.clientX,
-                y: e.clientY,
-                token,
-                group,
-                readonly: details.readonly,
-              });
-          }}
-        >
-          {menu && (
-            <PhotoMenu
-              target={menu}
-              onClose={() => setMenu(undefined)}
-              onError={setMenuError}
-              onLock={editor.toggleLock}
-              beforeRemove={editor.flush}
-              onRemoved={close}
-            />
-          )}
-          <PhotoCanvas
-            onSize={(width, height) => {
-              if (original.url) setOriginalSize(width + " × " + height);
-            }}
-            url={activeUrl}
-            name={photo.name}
-            angle={angle}
-            view={
-              original.url && !imageError
-                ? view
-                : view.zoom === "original"
-                  ? fitView
-                  : view
-            }
-            setView={(nextView) => {
-              if (nextView.zoom === "fit") setOriginalMode(false);
-              setView(nextView);
-            }}
-            onImageError={() => {
-              if (original.url && !imageError)
-                setImageError("原片 JPEG 无法解码");
-              else setPreviewFailed(true);
-            }}
-          />
-          <Navigation hasPrevious={!!previous} hasNext={!!next} move={move} />
-          {originalMode && !original.error && !imageError && (
-            <span className="viewer-stage-label" role="status">
-              {original.loading || !original.url ? (
-                <>
-                  <LoaderCircle className="spin" size={13} /> {t("读取原片")}
-                </>
-              ) : (
-                <>
-                  {originalKind}
-                  {originalSize && " · " + originalSize}
-                  {view.zoom === "original" ? " · 100%" : ""}
-                </>
-              )}
-            </span>
-          )}
-          {displayError && (
-            <div role="alert" className="viewer-alert">
-              <span>{displayError}</span>
-              {editor.error && dirty && (
-                <button
-                  className="button subtle"
-                  onClick={() => void editor.flush()}
-                >
-                  {t("重试保存")}
-                </button>
-              )}
-            </div>
-          )}
-          {histogram && (
-            <section
-              className="viewer-histogram-panel"
-              aria-label={t("亮度直方图")}
-            >
-              <div>{t("预览亮度")}</div>
-              <PreviewHistogram url={previewFailed ? "" : url} />
-            </section>
-          )}
-        </main>
+      <div className={`viewer-body${comparing ? " viewer-compare-body" : ""}`}>
+        {stage}
         {comparison}
-        {info && (
+        {info && !comparing && (
           <aside className="viewer-info" aria-label={t("照片信息")}>
             {details && edits && (
               <>
                 <div className="break-all font-medium">{details.name}</div>
                 <div className="muted mt-1.5">
                   {size(details.size)}
+                  {originalSize && <span className="viewer-source-size"> · {originalKind} · {originalSize}</span>}
                   {!library && details.readonly && ` · ${t("已保护")}`}
                 </div>
                 {library ? (
@@ -828,51 +925,49 @@ function Navigation({
   );
 }
 
-function Comparison({
-  token,
-  photo,
-  cache,
-  move,
-  hasPrevious,
-  hasNext,
-}: { token: string; photo: Photo; cache: PreviewCache } & NavigationProps) {
-  const url = usePreview(cache, token, photo.id);
-  const [angle, setAngle] = useState(0);
-  const [view, setView] = useState<ViewState>(fitView);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    call<Details>("photo_details", { token, group: photo.id })
-      .then((result) => {
-        if (live) setAngle(result.rotation);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [photo.id, token]);
+function ComparePhotoTools({ library, editor, rotate, activeUrl }: {
+  library: boolean;
+  editor: ReturnType<typeof usePhotoEdits>;
+  rotate: (delta: number) => void;
+  activeUrl: string | null;
+}) {
+  const { details, pending } = editor;
+  const edits = details && { ...details, ...pending };
+  const disabled = !details || editor.locking;
   return (
-    <section
-      className="viewer-stage viewer-comparison"
-      aria-label={t("比较照片")}
-    >
-      <PhotoCanvas
-        url={failed ? "" : url}
-        name={photo.name}
-        angle={angle}
-        view={view}
-        setView={setView}
-        onImageError={() => setFailed(true)}
-      />
-      <Navigation
-        hasPrevious={hasPrevious}
-        hasNext={hasNext}
-        move={move}
-        comparison
-      />
-      <span className="viewer-stage-label" title={photo.name}>
-        {photo.name}
-      </span>
-    </section>
+    <div className="viewer-compare-footer">
+      {library && <>
+        <div className="viewer-compare-stars" aria-label={t("星级")}>
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button key={n} className="icon-btn" disabled={disabled}
+              aria-label={t(n === 1 ? "1 星" : "{n} 星", { n })}
+              title={t(n === 1 ? "1 星（再点取消）" : "{n} 星（再点取消）", { n })}
+              aria-pressed={edits?.rating === n}
+              onClick={() => editor.change({ rating: edits?.rating === n ? 0 : n })}>
+              <Star size={15} className={n <= (edits?.rating ?? 0) ? "text-amber-400" : "text-zinc-500"} fill={n <= (edits?.rating ?? 0) ? "currentColor" : "none"} />
+            </button>
+          ))}
+        </div>
+        <div className="viewer-tool-group">
+          <button className={`icon-btn ${edits?.flag === "favorite" ? "active viewer-favorite" : ""}`}
+            title={t("收藏（F）")} aria-label={t("收藏")} aria-pressed={edits?.flag === "favorite"} disabled={disabled}
+            onClick={() => editor.change({ flag: edits?.flag === "favorite" ? "none" : "favorite" })}>
+            <Heart size={16} fill={edits?.flag === "favorite" ? "currentColor" : "none"} />
+          </button>
+          <button className={`icon-btn ${edits?.flag === "reject" ? "active viewer-reject" : ""}`}
+            title={t("标记废片（X）")} aria-label={t("标记废片")} aria-pressed={edits?.flag === "reject"} disabled={disabled}
+            onClick={() => editor.change({ flag: edits?.flag === "reject" ? "none" : "reject" })}><X size={17} /></button>
+        </div>
+      </>}
+      <div className="viewer-tool-group">
+        <button className="icon-btn" disabled={disabled || !activeUrl} title={t(library ? "向左旋转" : "临时向左旋转")}
+          aria-label={t("向左旋转")} onClick={() => rotate(-90)}><RotateCcw size={15} /></button>
+        <button className="icon-btn" disabled={disabled || !activeUrl} title={t(library ? "向右旋转" : "临时向右旋转")}
+          aria-label={t("向右旋转")} onClick={() => rotate(90)}><RotateCw size={15} /></button>
+        <button className="icon-btn" disabled={disabled} aria-pressed={!!details?.readonly}
+          title={t(details?.readonly ? "取消保护" : "保护")} aria-label={t(details?.readonly ? "取消保护" : "保护")}
+          onClick={editor.toggleLock}>{details?.readonly ? <Lock size={14} /> : <LockOpen size={14} />}</button>
+      </div>
+    </div>
   );
 }

@@ -11,6 +11,10 @@ npm run tauri dev
 
 需要隔离工具链时，可在 PowerShell 7 运行 `./scripts/prepare-local.ps1` 下载项目指定的 Windows GNU 工具链和依赖，再运行 `./scripts/build-local.ps1`。下载和缓存放在 `.build/` 中。
 
+开发调试视频播放时，运行 `./packaging/prepare-mpv.ps1 -Profile debug`。手动测试 release 版时去掉 `-Profile debug`。脚本只从指定构建提取校验过的共享版运行时，打包时自动执行。离线构建可预放对应归档到 `.build/mpv/lgpl.zip`。参见 [libmpv 构建与许可](packaging/mpv-NOTICE.txt)。发布前须核对第三方许可并备齐对应源码与构建材料。
+
+可选视频回归测试使用能编码 libx264、libx265 及 MP4 中 PCM 的独立 FFmpeg。将其绝对路径设为 `ALPHADROP_FIXTURE_FFMPEG`，运行 `node scripts/test-xavc-desktop.mjs`。在可见桌面追加 `--surface` 检查普通窗口与全屏彩色画面。测试仅生成临时合成片段，测试编码器不随软件分发。
+
 ## 验证改动
 
 ```powershell

@@ -59,7 +59,14 @@ export type Run = {
   };
   error: string | null;
 };
+export type HdrPrefs = {
+  auto: boolean;
+  location: "subfolder" | "beside";
+  strength: "soft" | "normal" | "strong";
+  performance: "eco" | "balanced" | "full";
+};
 export type SettingsData = {
+  hdr?: HdrPrefs;
   first_run?: boolean;
   profiles: Profile[];
   active: string;
@@ -80,7 +87,8 @@ export type ModalName =
   | "confirm"
   | "result"
   | "last"
-  | "copies";
+  | "copies"
+  | "hdr-queue";
 export const baseName = (path: string) =>
   path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 export const cardName = (card: Card) =>

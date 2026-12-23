@@ -1,13 +1,15 @@
+import { GallerySelectAll } from "./Controls";
+import VideoPlayer from "./VideoPlayer";
 import { t, translateError } from "../i18n";
 import { listen } from "@tauri-apps/api/event";
-import { call, desktop, errorText, type Progress } from "../types";
+import { desktop, errorText, type Progress } from "../types";
 import { useEffect, useMemo, useState } from "react";
 import { PhotoMenu, type MenuTarget } from "./PhotoMenu";
+import { SourceBatchRemoval, sourceRemovalRequest, type SourceRemovalRequest } from "./SourceBatchRemoval";
 import { Viewer } from "./Viewer";
 import {
   Image as ImageIcon,
-  LayoutGrid,
-  List,
+  X,
   ClipboardList,
   LoaderCircle,
   CopyCheck,
@@ -25,7 +27,8 @@ import { size } from "../types";
 import type { Item } from "../types";
 import { Thumb } from "./Thumb";
 import { displayPath } from "../sourceDetails";
-import { VirtualGallery } from "./VirtualGallery";
+import { DeleteSelectionButton, LibraryViewOptions } from "./LibraryControls";
+import { VirtualGallery, type GridColumns } from "./VirtualGallery";
 export { Thumb } from "./Thumb";
 
 function Tile({
@@ -33,7 +36,7 @@ function Tile({
   id,
   token,
   imageKey,
-  onOpen,
+  onOpen, selected, pick, disabled,
   onEditLocks,
   onMenu,
 }: {
@@ -42,6 +45,9 @@ function Tile({
   token: string;
   imageKey: string;
   onOpen?: () => void;
+  selected: boolean;
+  disabled: boolean;
+  pick: (event: React.MouseEvent) => void;
   onEditLocks: () => void;
   onMenu: (e: React.MouseEvent, readonly: boolean, video: boolean) => void;
 }) {
@@ -91,7 +97,7 @@ function Tile({
     .join("\n");
   return (
     <article
-      className={`media import-media ${exists ? "existing" : ""} ${onOpen ? "cursor-zoom-in" : ""}`}
+      className={`media import-media ${selected ? "is-selected" : ""} ${exists ? "existing" : ""} ${onOpen ? "cursor-zoom-in" : ""}`}
       title={details}
       onContextMenu={(e) => onMenu(e, protectedFile, video)}
     >
@@ -100,9 +106,9 @@ function Tile({
         className="media-open"
         aria-label={onOpen ? t("查看 {name}", { name: stem }) : undefined}
         onClick={onOpen}
-        disabled={!onOpen}
+        disabled={disabled || !onOpen}
       >
-        <div className="media-image aspect-[3/2]">
+        <div className="media-image">
           <Thumb token={token} imageKey={imageKey} group={id} video={video} />
           <span className="format-badge">{formats.join("+")}</span>
           <span className="media-status">
@@ -131,6 +137,11 @@ function Tile({
             {Array.from(new Set(sources.map((s) => s.card))).join(" / ")}
           </small>
         </div>
+      </button>
+      <button type="button" className="media-selection-check" role="checkbox" aria-checked={selected}
+        aria-label={t(selected ? "取消选择 {name}" : "选择 {name}", { name: stem })}
+        disabled={disabled} onClick={pick}>
+        {selected && <Check size={12} strokeWidth={3} />}
       </button>
       <button
         type="button"
@@ -174,13 +185,38 @@ function ScanStatus() {
   );
 }
 
-export function Gallery({ ui }: { ui: Workspace }) {
+export function Gallery({ ui, grid }: { ui: Workspace; grid: GridColumns }) {
   const [menu, setMenu] = useState<MenuTarget & { items: Item[] }>();
-  const [videoError, setVideoError] = useState("");
+  const [video, setVideo] = useState<{token: string; group: number; title: string}>();
+  const [removal, setRemoval] = useState<SourceRemovalRequest>();
+  function removeSelected() {
+    if (ui.plan && ui.importIds.size && editable && !ui.preparing)
+      setRemoval(sourceRemovalRequest(ui.plan.token, ui.cards, ui.included));
+  }
+  const [actionError, setActionError] = useState("");
   const [opened, setOpened] = useState<number | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>([]),
     stats = ui.stats;
   const visibleDays = ui.picked;
+  const order = useMemo(() => visibleDays.flatMap(day => day.groups.map(g => g.id)), [visibleDays]);
+  const editable = !ui.running && !ui.saving && !ui.scanning;
+  useEffect(() => {
+    if (!editable || removal || ui.preparing || ui.tab !== "import" || ui.modal || ui.lockPaths.length || video || menu || opened !== null) return;
+    const shortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.target as Element)?.closest("input,textarea,[contenteditable=true],[role=dialog]")) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && order.length) {
+        e.preventDefault();
+        ui.selectImports(order);
+      } else if (e.key === "Delete" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.altKey && ui.importIds.size) {
+        e.preventDefault();
+        removeSelected();
+      } else if (e.key === "Escape" && ui.restrictedImport) {
+        ui.clearImportSelection();
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [ui, order, menu, opened, editable, video, removal]);
   const virtualGroups = useMemo(
     () =>
       visibleDays.map((day) => ({
@@ -211,30 +247,28 @@ export function Gallery({ ui }: { ui: Workspace }) {
     () => new Map(photos.map((photo, index) => [photo.id, index])),
     [photos],
   );
-  const videoCount = useMemo(
-    () =>
-      visibleDays.reduce(
-        (n, day) =>
-          n + day.items.filter((i) => i.sources[0]?.kind === "video").length,
-        0,
-      ),
-    [visibleDays],
-  );
+  const videoCount = useMemo(() => ui.included.filter(i => i.sources[0]?.kind === "video").length, [ui.included]);
+  const eligible = ui.included.length > 0 && !stats.fresh && visibleDays.some(day =>
+    day.groups.some(g => ui.importIds.has(g.id) && ["raw", "jpg"].every(kind =>
+      g.items.some(i => i.sources[0]?.kind === kind))));
   const index = opened === null ? undefined : indices.get(opened);
   useEffect(() => setOpened(null), [ui.plan?.token]);
   return (
-    <section className="gallery relative flex min-w-0 flex-1 flex-col overflow-hidden">
-      {videoError && (
+    <section className={`gallery import-gallery relative flex min-w-0 flex-1 flex-col overflow-hidden ${ui.importIds.size ? "is-selecting" : ""}`}>
+      {video && video.token === ui.plan?.token && <VideoPlayer {...video} onClose={() => setVideo(undefined)} />}
+      {actionError && (
         <button
           role="alert"
-          onClick={() => setVideoError("")}
+          onClick={() => setActionError("")}
           className="absolute bottom-4 right-4 z-20 bg-[var(--card)] text-xs rounded-md p-3"
         >
-          {translateError(videoError)}　×
+          {translateError(actionError)}　×
         </button>
       )}
       <div className="gallery-toolbar flex shrink-0 items-center justify-between gap-3 px-4">
         <div className="toolbar-stats flex min-w-0 items-center gap-3 overflow-hidden whitespace-nowrap">
+          <GallerySelectAll count={ui.importIds.size} total={order.length} disabled={!editable}
+            select={() => ui.selectImports(order)} clear={ui.clearImportSelection} />
           {stats.fresh > 0 && (
             <span>
               <strong>{t("{n} 新文件", { n: stats.fresh })}</strong>
@@ -263,24 +297,6 @@ export function Gallery({ ui }: { ui: Workspace }) {
             </span>
           )}
           <button
-            className={`icon-btn compact ${ui.view === "grid" ? "active" : ""}`}
-            aria-label={t("网格视图")}
-            title={t("网格")}
-            aria-pressed={ui.view === "grid"}
-            onClick={() => ui.setView("grid")}
-          >
-            <LayoutGrid size={15} />
-          </button>
-          <button
-            className={`icon-btn compact ${ui.view === "list" ? "active" : ""}`}
-            aria-label={t("列表视图")}
-            title={t("列表")}
-            aria-pressed={ui.view === "list"}
-            onClick={() => ui.setView("list")}
-          >
-            <List size={16} />
-          </button>
-          <button
             className="icon-btn compact"
             title={t("详细清单")}
             aria-label={t("详细清单")}
@@ -289,9 +305,23 @@ export function Gallery({ ui }: { ui: Workspace }) {
           >
             <ClipboardList size={15} />
           </button>
+          <LibraryViewOptions view={ui.view} setView={ui.setView} grid={grid} />
         </div>
       </div>
+      {ui.importIds.size > 0 && editable && (
+        <div className="library-controls library-batch import-batch" role="region" aria-label={t("批量操作")}>
+          <strong className="px-1">{t("已选 {n} 项", { n: ui.importIds.size })}</strong>
+          <button className="library-toggle" onClick={() => ui.selectImports(order)}>{t("全选")}</button>
+          <button className="library-toggle" onClick={() => ui.selectImports(order.filter(id => !ui.importIds.has(id)))}>{t("反选")}</button>
+          <button className="library-toggle" disabled={!ui.included.length} onClick={() => ui.editLocks(ui.included)}>{t("管理保护")}</button>
+          {eligible && <button className="library-toggle" onClick={() => ui.openImportHdr([...ui.importIds])}>Ultra HDR</button>}
+          <DeleteSelectionButton disabled={ui.preparing} onClick={removeSelected} />
+          <button className="icon-btn compact" aria-label={t("取消选择")} title={t("取消选择")} onClick={ui.clearImportSelection}><X size={15}/></button>
+        </div>
+      )}
       <VirtualGallery
+        active={ui.tab === "import"}
+        grid={grid}
         groups={!ui.cards.length || ui.scanning ? [] : virtualGroups}
         view={ui.view}
         itemKey={(group) => group.id}
@@ -329,12 +359,15 @@ export function Gallery({ ui }: { ui: Workspace }) {
         renderItem={(group) => (
           <Tile
             items={group.items}
+            selected={ui.importIds.has(group.id)}
+            disabled={!editable}
+            pick={(event) => ui.pickImport(group.id, order, event.shiftKey)}
             id={group.id}
             token={ui.plan?.token || ""}
             imageKey={ui.plan?.imageKey || ui.plan?.token || ""}
             onMenu={(e, readonly, video) => {
               e.preventDefault();
-              if (!ui.plan || ui.running || video) return;
+              if (!ui.plan || !editable) return;
               setMenu({
                 token: ui.plan.token,
                 group: group.id,
@@ -342,6 +375,7 @@ export function Gallery({ ui }: { ui: Workspace }) {
                 x: e.clientX,
                 y: e.clientY,
                 readonly,
+                video,
                 items: group.items,
               });
             }}
@@ -351,11 +385,10 @@ export function Gallery({ ui }: { ui: Workspace }) {
                 ? () => setOpened(group.id)
                 : !ui.running &&
                     group.items.some((i) => i.sources[0]?.kind === "video")
-                  ? () =>
-                      void call("play_video", {
-                        token: ui.plan?.token,
-                        group: group.id,
-                      }).catch((e) => setVideoError(errorText(e)))
+                  ? () => setVideo({
+                      token: ui.plan!.token, group: group.id,
+                      title: group.items.find(i => i.sources[0]?.kind === "video")!.sources[0].name,
+                    })
                   : undefined
             }
           />
@@ -396,6 +429,8 @@ export function Gallery({ ui }: { ui: Workspace }) {
           ) : null
         }
       />
+      {removal && <SourceBatchRemoval request={removal}
+        onClose={() => setRemoval(undefined)} onChanged={ui.clearImportSelection} />}
       {menu &&
         menu.token === ui.plan?.token &&
         ui.tab === "import" &&
@@ -403,8 +438,12 @@ export function Gallery({ ui }: { ui: Workspace }) {
           <PhotoMenu
             target={menu}
             onClose={() => setMenu(undefined)}
-            onError={(e) => setVideoError(errorText(e))}
+            onError={(e) => setActionError(errorText(e))}
+            onRemoveSelected={ui.importIds.has(menu.group) ? removeSelected : undefined}
             onLock={() => ui.editLocks(menu.items)}
+            onHdr={menu.items.every(i => i.action === "exists") &&
+              ["raw", "jpg"].every(kind => menu.items.some(i => i.sources[0]?.kind === kind))
+              ? () => ui.openImportHdr([menu.group]) : undefined}
           />
         )}
       {index !== undefined && ui.plan && (

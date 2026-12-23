@@ -13,6 +13,7 @@ export type Details = Edits & {
   size: number;
   readonly: boolean;
   stamp: string;
+  hdr: boolean;
   exif: [string, string][];
 };
 export type PhotoUpdate = Edits & {

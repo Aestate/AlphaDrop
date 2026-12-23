@@ -1,3 +1,4 @@
+import { toast } from "./Toast";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -8,6 +9,7 @@ import {
   Lock,
   LockOpen,
   Plus,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -112,8 +114,10 @@ type MenuProps = {
   target: MenuTarget;
   onClose: () => void;
   onError: (error: unknown) => void;
+  onHdr?: () => void;
   onLock?: () => void;
   beforeRemove?: () => Promise<boolean>;
+  onRemoveSelected?: () => void;
   onRemoved?: () => void;
 };
 
@@ -143,6 +147,8 @@ function Actions({
   onClose,
   onError,
   onLock,
+  onHdr,
+  onRemoveSelected,
   remove,
 }: MenuProps & { remove: () => Promise<void> }) {
   const { editors, update, busy, error } = useEditors();
@@ -208,6 +214,8 @@ function Actions({
       action,
       editorId,
       groups: action === "copy_files" ? groups : undefined,
+    }).then(() => {
+      if (action === "copy_files") toast(t("文件已复制"));
     }).catch(onError);
   }
   async function protect() {
@@ -234,6 +242,7 @@ function Actions({
             readonly: !readonly,
           });
       }
+      toast(t(readonly ? "已取消保护" : "已保护"));
     } catch (e) {
       onError(e);
     }
@@ -254,11 +263,18 @@ function Actions({
         <Copy />
         {t("复制文件")}
       </button>
+      {onHdr && <button role="menuitem" onClick={() => {onClose(); onHdr();}}>
+        <Sun />{t("生成 Ultra HDR 副本")}
+      </button>}
       <button role="menuitem" onClick={() => action("open_default")}>
         <ExternalLink />
         {t("用默认程序打开")}
       </button>
-      {!video && (
+      {video ? (
+        <button role="menuitem" onClick={() => action("open_with")}>
+          <AppWindow />{t("用其他程序打开…")}
+        </button>
+      ) : (
         <>
           <hr />
           {editors.length === 0 ? (
@@ -305,7 +321,11 @@ function Actions({
           ? t("管理保护")
           : t(readonly ? "取消保护" : "保护")}
       </button>
-      {!video && (
+      {onRemoveSelected ? (
+        <button role="menuitem" onClick={() => { onClose(); onRemoveSelected(); }}>
+          <Trash2 aria-hidden />{t("删除所选")}…
+        </button>
+      ) : !video && (
         <button role="menuitem" onClick={() => void remove().catch(onError)}>
           <Trash2 aria-hidden />
           {token.startsWith("library-") ? t("移入回收站…") : t("删除照片…")}

@@ -1,0 +1,18 @@
+export const video20 = {
+  "播放": "Play",
+  "暂停": "Pause",
+  "原片": "Original",
+  "播放进度": "Playback position",
+  "静音": "Mute",
+  "取消静音": "Unmute",
+  "音量": "Volume",
+  "全屏": "Fullscreen",
+  "退出全屏": "Exit fullscreen",
+  "视频播放": "Video playback",
+  "正在打开视频": "Opening video",
+  "内置播放器无法播放此视频": "The built-in player cannot play this video",
+  "此视频格式或编码可能不受支持，请尝试系统播放器": "This video format or codec may be unsupported. Try the system player.",
+  "使用系统播放器打开": "Open in system player",
+  "视频文件为空或不可用": "The video file is empty or unavailable",
+  "无法创建视频播放会话": "Could not create a video playback session",
+};

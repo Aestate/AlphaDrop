@@ -4,7 +4,7 @@ param(
   [string]$WebView2Loader,
   [string[]]$AdditionalRuntimeDll=@(),
   [string]$OutputDirectory,
-  [string]$Version='1.6.2',
+  [string]$Version='1.12.10',
   [switch]$TestFixture
 )
 $ErrorActionPreference='Stop'
@@ -21,6 +21,9 @@ $work=Join-Path $project ('.build/packaging/'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work,$OutputDirectory -Force | Out-Null
 $files=[ordered]@{'alphadrop.exe'=$Application}
 if (!$TestFixture) {
+  foreach ($tool in (& (Join-Path $PSScriptRoot 'prepare-mpv.ps1'))) {
+    $files[[IO.Path]::GetFileName($tool)]=$tool
+  }
   if (!$WebView2Loader) {$WebView2Loader=Join-Path (Split-Path $Application) 'WebView2Loader.dll'}
   $files['WebView2Loader.dll']=(Resolve-Path -LiteralPath $WebView2Loader).Path
 }

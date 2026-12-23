@@ -18,6 +18,7 @@ class DesktopImport(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="AlphaDrop QA ") as temp:
             work = Path(temp)
             payload = (ROOT / "tests/fixtures/gradient.jpg").read_bytes()
+            landscape = payload
             # EXIF IFD0 Orientation=6, 160×96 JPEG must display as 96×160.
             exif = b"Exif\x00\x00" + bytes.fromhex("49492a0008000000010012010300010000000600000000000000")
             payload = payload[:2] + b"\xff\xe1" + (len(exif)+2).to_bytes(2,"big") + exif + payload[2:]
@@ -42,7 +43,7 @@ class DesktopImport(unittest.TestCase):
                 folder = large / f"set-{group:02}"
                 folder.mkdir(parents=True)
                 for n in range(100):
-                    (folder / f"IMG_{n:04}.JPG").write_bytes(payload)
+                    (folder / f"IMG_{n:04}.JPG").write_bytes(payload if n % 2 else landscape)
             profile = dict(id="fixture", name="离线验收", root=str(work/"Library"),
                            template="{YYYY}/{YYYY}-{MM}-{DD}", split=False, xml=False,
                            proxy=False, mtime=True, clear_index=False)
@@ -85,6 +86,13 @@ class DesktopImport(unittest.TestCase):
             for target in movies["outcome"]["written"]:
                 path=Path(target)
                 expected_video = (ROOT/"tests/fixtures/sunset.mp4").read_bytes() if path.suffix==".MP4" else ("video-fixture-"+path.name).encode()
+                if path.name == "C1001.MP4":
+                    # The desktop fixture puts a legal MP4 free box ahead of the
+                    # trailing index so playback must read past the chunk limit.
+                    offset = expected_video.index(b"moov") - 4
+                    size = 9 * 1024 * 1024
+                    padding = size.to_bytes(4, "big") + b"free" + bytes(size - 8)
+                    expected_video = expected_video[:offset] + padding + expected_video[offset:]
                 self.assertEqual(path.read_bytes(), expected_video)
                 self.assertEqual(next((work/"Card-A").rglob(path.name)).read_bytes(),path.read_bytes())
             self.assertTrue(all(r["status"] == "completed" and "next" not in r for r in runs))

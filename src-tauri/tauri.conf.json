@@ -1,6 +1,6 @@
 {
   "productName": "AlphaDrop",
-  "version": "1.6.2",
+  "version": "1.12.10",
   "identifier": "studio.alphadrop.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src ipc: http://ipc.localhost 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; media-src http://alphavideo.localhost https://alphavideo.localhost alphavideo:; connect-src ipc: http://ipc.localhost 'self'"
     }
   },
   "bundle": {

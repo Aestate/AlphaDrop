@@ -5,7 +5,7 @@ use windows::{
     Win32::{
         Foundation::{GENERIC_READ, HGLOBAL, RPC_E_CHANGED_MODE},
         Graphics::Imaging::{
-            CLSID_WICImagingFactory, CLSID_WICRAWDecoder, GUID_ContainerFormatJpeg,
+            CLSID_WICImagingFactory, CLSID_WICRAWDecoder, CLSID_WICHeifDecoder, GUID_ContainerFormatJpeg, GUID_ContainerFormatHeif,
             GUID_ContainerFormatRaw, GUID_VendorMicrosoft, GUID_WICPixelFormat24bppBGR,
             GUID_WICPixelFormat24bppRGB, IWICBitmapDecoder, IWICBitmapSource, IWICImagingFactory,
             WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
@@ -60,6 +60,93 @@ pub(crate) fn decode_raw(path: &Path) -> Result<Vec<u8>, String> {
         &GUID_ContainerFormatRaw,
         orientation,
     )
+}
+
+/// Decode the primary HEIF frame using the installed Windows image codec.
+pub(crate) fn decode_heif(path: &Path, long_edge: u32) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if crate::media::unsafe_link(&metadata) || !metadata.is_file() {
+        return Err("原片来源必须是普通文件".into());
+    }
+    if metadata.len() > MAX_RAW_BYTES {
+        return Err("HEIF 文件超过 512 MiB 解码上限".into());
+    }
+    decode_frame_with(
+        path,
+        &CLSID_WICHeifDecoder,
+        &GUID_ContainerFormatHeif,
+        |factory, source, width, height| {
+            let target = crate::media::export_dimensions(width, height, long_edge);
+            unsafe {
+                let bgr = factory.CreateFormatConverter()?;
+                bgr.Initialize(source, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone,
+                    None, 0.0, WICBitmapPaletteTypeCustom)?;
+                let source: IWICBitmapSource = if target == (width, height) {
+                    bgr.cast()?
+                } else {
+                    let scaler = factory.CreateBitmapScaler()?;
+                    scaler.Initialize(&bgr, target.0, target.1, WICBitmapInterpolationModeFant)?;
+                    scaler.cast()?
+                };
+                write_jpeg(factory, &source)
+            }
+        },
+    ).map_err(|e| format!("HEIF_EXTENSION_REQUIRED: {e}"))
+}
+
+// A decoder-specific scaler can downsample JPEG blocks before materializing
+// RGB. Only the bounded scaled frame is cached for non-sequential rotation.
+pub(crate) fn jpeg_preview(
+    bytes: &[u8],
+    dimensions: (u32, u32),
+    edge: u32,
+    orientation: u32,
+) -> Result<Vec<u8>, String> {
+    use windows::Win32::Graphics::Imaging::CLSID_WICJpegDecoder;
+    let (width, height) = dimensions;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_JPEG_BYTES || edge == 0 || edge > 2560
+        || width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err("JPEG 预览超出尺寸限制".into());
+    }
+    let _apartment = Apartment::enter().map_err(|e| e.to_string())?;
+    // The stream borrows the immutable input only within this scope. We do not
+    // expose metadata writers or return a COM object backed by the slice.
+    let result: Result<Vec<u8>, DecodeError> = unsafe {
+        (|| {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = factory.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            let decoder: IWICBitmapDecoder =
+                CoCreateInstance(&CLSID_WICJpegDecoder, None, CLSCTX_INPROC_SERVER)?;
+            decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
+            let frame = decoder.GetFrame(0)?;
+            let (mut w, mut h) = (0, 0);
+            frame.GetSize(&mut w, &mut h)?;
+            if (w, h) != dimensions {
+                return Err("JPEG 帧尺寸不一致".into());
+            }
+            let (out_w, out_h) = crate::media::export_dimensions(w, h, edge);
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, out_w, out_h, WICBitmapInterpolationModeFant)?;
+            let bgr = factory.CreateFormatConverter()?;
+            bgr.Initialize(&scaler, &GUID_WICPixelFormat24bppBGR,
+                WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+            let bitmap = factory.CreateBitmapFromSource(&bgr, WICBitmapCacheOnLoad)?;
+            let transform = exif_transform(orientation);
+            let source: IWICBitmapSource = if transform == WICBitmapTransformRotate0 {
+                bitmap.cast()?
+            } else {
+                let rotator = factory.CreateBitmapFlipRotator()?;
+                rotator.Initialize(&bitmap, transform)?;
+                rotator.cast()?
+            };
+            write_jpeg(&factory, &source)
+        })()
+    };
+    result.map_err(|e| e.to_string())
 }
 
 fn check_raw_file(path: &Path) -> Result<(), String> {
@@ -298,6 +385,21 @@ mod tests {
     use super::*;
     use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, Rgb, RgbImage};
     use windows::Win32::Graphics::Imaging::CLSID_WICJpegDecoder;
+
+    #[test]
+    fn jpeg_preview_scales_before_rotation_and_checks_dimensions() {
+        let mut bytes = Vec::new();
+        let input = RgbImage::from_pixel(3000, 2000, Rgb([220, 45, 77]));
+        JpegEncoder::new_with_quality(&mut bytes, 90).encode_image(&input).unwrap();
+        for (edge, orientation, size) in [(320, 1, (320, 213)), (2560, 6, (1707, 2560))] {
+            let jpeg = jpeg_preview(&bytes, (3000, 2000), edge, orientation).unwrap();
+            let photo = image::load_from_memory(&jpeg).unwrap().into_rgb8();
+            assert_eq!(photo.dimensions(), size);
+            assert!(photo.get_pixel(1, 1)[0].abs_diff(220) < 8);
+        }
+        assert!(jpeg_preview(&bytes, (90, 90), 320, 1).is_err());
+        assert!(jpeg_preview(&bytes, (3000, 2000), 4096, 1).is_err());
+    }
 
     #[test]
     fn wic_export_reads_scaled_rgb_pixels() {

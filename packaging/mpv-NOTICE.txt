@@ -1,0 +1,12 @@
+AlphaDrop dynamically loads the unmodified libmpv-2.dll from the official mpv
+v0.42.0 Windows x86_64 LGPL release. Copyright the mpv contributors.
+Project and sources https://github.com/mpv-player/mpv/tree/v0.42.0
+Release and build information https://github.com/mpv-player/mpv/releases/tag/v0.42.0
+Archive libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip
+SHA256 8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce
+
+The upstream release identifies this Windows build as LGPLv3. See the LGPLv3
+text included in LGPL-3.0.txt, GPL-3.0.txt and the upstream archive's
+LICENSE.LGPL in mpv-LICENSE.txt. The library is separate from AlphaDrop's MIT
+code. In the installed edition it can be replaced with a compatible library
+beside alphadrop.exe. No warranty is provided.

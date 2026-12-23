@@ -1,3 +1,4 @@
+import { toast } from "./components/Toast";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   call,
@@ -6,6 +7,7 @@ import {
   fallback,
   type Card,
   type Item,
+  type HdrPrefs,
   type ModalName,
   type Run,
   type SettingsData,
@@ -18,8 +20,12 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAutoPlan } from "./useAutoPlan";
 import { useSources } from "./useSources";
+import { useHdrQueue, type HdrPlan } from "./hdr";
 
 const noItems: Item[] = [];
+const hdrDefaults: HdrPrefs = {auto: false, location: "subfolder", strength: "normal", performance: "balanced"};
+type ImportSelection = { token: string; ids: Set<number>; anchor?: number };
+
 const noPaths: string[] = [];
 const toggled = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
@@ -61,7 +67,6 @@ export function useWorkspace() {
     id: string;
     run: Run;
   }>();
-  const [historyFocus, setHistoryFocus] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const [relinkRun, setRelinkRun] = useState<Run>();
@@ -80,22 +85,31 @@ export function useWorkspace() {
     useState<RetainedSources | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [excludedDates, exclude] = useState<string[]>([]);
+  const [settingsPage, setSettingsPage] = useState<"general" | "profiles">("general");
+  const [selection, setSelection] = useState<ImportSelection>();
+  const [preparing, setPreparing] = useState(false);
+  const [crossRequest, setCrossRequest] = useState<{
+    names: string[]; resolve: (choice: boolean | null) => void;
+  }>();
+  const hdrPrefs = { ...hdrDefaults, ...settings.hdr };
+  const hdrQueue = useHdrQueue(ready && !settings.first_run, modal === "hdr-queue");
   useEffect(() => {
     if (!desktop) return;
-    const events = listen<[boolean, boolean]>(
+    const events = listen<[boolean, boolean, string?]>(
       "photo-removed",
-      ({ payload: [library, ok] }) => {
+      ({ payload: [library, ok, undo] }) => {
         refreshLibrary((n) => n + 1);
         if (!library) {
           setResult(null);
           setLockSession(null);
           rescan((n) => n + 1);
         }
-        if (ok)
-          setNotice(
-            library
+        if (ok || undo)
+          toast(
+            !ok ? t("部分文件已移入回收站") : library
               ? t("已移入回收站")
               : t("已删除，可在设置中打开恢复文件夹。"),
+            undefined, undo,
           );
       },
     );
@@ -135,6 +149,11 @@ export function useWorkspace() {
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
   }, [dark]);
+  useEffect(() => {
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => document.documentElement.classList.add("theme-ready"));
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
   useEffect(() => {
     if (!desktop || !ready) return;
     const theme = settings.first_run
@@ -233,7 +252,39 @@ export function useWorkspace() {
   const sourceSet = JSON.stringify(
     activeCards.map((card) => [card.id, card.root]),
   );
-  const scope = plan ? JSON.stringify([plan.token, sourceSet, dates]) : "";
+  // A stale or filtered-out scope must never implicitly widen a pending import.
+  const restrictedImport = selection !== undefined;
+  const importIds = useMemo(() => {
+    if (!selection || selection.token !== plan?.token) return new Set<number>();
+    const visible = new Set(picked.flatMap(day => day.groups.map(g => g.id)));
+    return new Set([...selection.ids].filter(id => visible.has(id)));
+  }, [picked, selection, plan?.token]);
+  const groupIds = useMemo(() => restrictedImport ? [...importIds] : undefined, [restrictedImport, importIds]);
+  const scope = useMemo(() => plan ? JSON.stringify([plan.token, sourceSet, dates, groupIds]) : "", [plan, sourceSet, dates, groupIds]);
+  function selectImports(ids: number[], anchor?: number) {
+    if (!plan || runLock.current || saving) return;
+    setSelection({ token: plan.token, ids: new Set(ids), anchor });
+  }
+  function clearImportSelection() {
+    if (runLock.current || saving) return;
+    setSelection(undefined);
+    // Restoring the date scope must not extend cleanup to other files.
+    if (deleteOn) setDeleteOn(false);
+  }
+  function pickImport(id: number, order: number[], range: boolean) {
+    const next = new Set(importIds);
+    const anchor = selection?.token === plan?.token ? selection?.anchor : undefined;
+    const from = anchor === undefined ? -1 : order.indexOf(anchor);
+    const to = order.indexOf(id);
+    if (range && from >= 0 && to >= 0) {
+      for (const key of order.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(key);
+      selectImports([...next], anchor);
+    } else {
+      if (next.has(id)) next.delete(id); else next.add(id);
+      if (next.size) selectImports([...next], id);
+      else clearImportSelection();
+    }
+  }
   // A note changes the destination plan, never the user’s choice of backup card.
   const retainedIds =
     retainedSources?.sources === sourceSet ? retainedSources.ids : noPaths;
@@ -242,7 +293,13 @@ export function useWorkspace() {
   const locks =
     lockSession?.open && lockSession.scope === scope ? lockSession : null;
   const lockPaths = locks?.paths ?? noPaths;
-  const { included, stats } = useMemo(() => summarize(picked), [picked]);
+  const { included, stats } = useMemo(() => {
+    if (!restrictedImport) return summarize(picked);
+    return summarize(picked.map(day => {
+      const groups = day.groups.filter(g => importIds.has(g.id));
+      return { ...day, groups, items: groups.flatMap(g => g.items) };
+    }));
+  }, [picked, importIds, restrictedImport]);
   const lastItems = useMemo(() => {
     if (!plan || result?.next?.token !== plan.token) return [];
     const written = new Set(result.outcome.written);
@@ -261,6 +318,8 @@ export function useWorkspace() {
   const copyIds = savedChoice?.mode === modal ? savedChoice.ids : noPaths;
   const setDates = (chosen: string[]) => {
     const keep = new Set(chosen);
+    if (selection) selectImports(picked.filter(day => keep.has(day.date))
+      .flatMap(day => day.groups.map(group => group.id)).filter(id => importIds.has(id)));
     exclude(groups.map((g) => g.date).filter((date) => !keep.has(date)));
   };
   useEffect(() => {
@@ -316,7 +375,31 @@ export function useWorkspace() {
     setLockSession(null);
     setResultCards(activeCards.filter((card) => !isLocalSource(card)));
     try {
+      let hdr: { ticket: string; cross: boolean } | undefined;
+      let hdrError = "";
+      if (!cleanup && hdrPrefs.auto && stats.fresh && included.some(item => item.sources[0].kind === "raw")
+          && included.some(item => item.sources[0].kind === "jpg")) {
+        setPreparing(true);
+        try {
+          const prepared = await call<HdrPlan>("hdr_plan", {
+            token: plan.token, dates, groupIds, profileId: profile.id,
+            location: hdrPrefs.location, strength: hdrPrefs.strength,
+          });
+          const choice = await chooseHdr(prepared);
+          if (choice === null) return;
+          hdr = choice;
+        } catch (e) {
+          hdrError = errorText(e);
+        } finally {
+          setPreparing(false);
+        }
+        if (currentScope.current !== scope) {
+          setNotice(t("来源已变化，请重新确认"));
+          return;
+        }
+      }
       const outcome = await call<Run>("run_import", {
+        groupIds,
         token: plan.token,
         dates: cleanup?.dates ?? dates,
         clean: confirmed ? cleaning : [],
@@ -324,7 +407,11 @@ export function useWorkspace() {
           !!cleanup || (confirmed && clean.length > 0 && cleanExisting),
         lastOnly: !cleanup?.paths && modal === "last",
         ...(cleanup?.paths ? { onlyPaths: cleanup.paths } : {}),
+        ...(hdr ? { hdrTicket: hdr.ticket, hdrCross: hdr.cross } : {}),
       });
+      if (hdr) void hdrQueue.refresh();
+      if (hdrError) outcome.outcome.warnings.push(t("Ultra HDR 未排队 · {reason}", {reason: hdrError}));
+      if (outcome.status === "completed") setSelection(undefined);
       if (outcome.status === "completed" && note) {
         setCompletedNote(note);
         setNote("");
@@ -360,6 +447,49 @@ export function useWorkspace() {
       setRunning(false);
       runLock.current = false;
     }
+  }
+  async function chooseHdr(plan: HdrPlan) {
+    const names = plan.rows.filter(row => row.state === "cross").map(row => row.name);
+    const cross = names.length ? await new Promise<boolean | null>(resolve => setCrossRequest({ names, resolve })) : false;
+    if (cross === null) return null;
+    if (!cross && !plan.rows.some(row => row.state === "ready")) return undefined;
+    return { ticket: plan.ticket, cross };
+  }
+  async function enqueueHdr(input: Promise<HdrPlan | null>) {
+    if (preparing || running || saving) return;
+    setPreparing(true);
+    setNotice("");
+    try {
+      const prepared = await input;
+      if (!prepared) return;
+      const choice = await chooseHdr(prepared);
+      if (choice === null) return;
+      if (!choice) {
+        setModal("");
+        const exists = prepared.rows.some(row => row.state === "existing");
+        const problem = prepared.rows.find(row => row.state === "conflict" || row.state === "unsupported");
+        setNotice(problem ? errorText(problem.detail) : exists ? t("没有新的 HDR 副本需要生成") : t("请选择同拍的 RAW 和 JPG"));
+        return;
+      }
+      await call("hdr_enqueue", choice);
+      await hdrQueue.refresh();
+      setModal("hdr-queue");
+    } catch (e) {
+      setModal("");
+      setNotice(errorText(e));
+    } finally {
+      setPreparing(false);
+    }
+  }
+  function openLibraryHdr(token: string, profileId: string, ids: number[]) {
+    if (!ids.length || preparing || running || saving || modal || locks) return;
+    void enqueueHdr(call<HdrPlan>("hdr_plan", {token, profileId, ids,
+      location: hdrPrefs.location, strength: hdrPrefs.strength}));
+  }
+  function openImportHdr(ids: number[]) {
+    if (!plan || preparing || running || saving || modal || locks || !ids.length) return;
+    void enqueueHdr(call<HdrPlan>("hdr_plan", {token: plan.token, profileId: profile.id, dates,
+      groupIds: ids, location: hdrPrefs.location, strength: hdrPrefs.strength}));
   }
   function openCopyDialog(mode: CopyMode, preselected?: string[]) {
     const excluded = savedChoice?.excluded ?? noPaths;
@@ -431,10 +561,9 @@ export function useWorkspace() {
     if (root)
       void call("open_folder", { root }).catch((e) => setNotice(errorText(e)));
   }
-  function showHistory(focus = "") {
-    setHistoryFocus(focus);
+  function showHistory() {
     setModal("history");
-    if (!focus) void loadHistory();
+    void loadHistory();
   }
   function browseRun(run: Run) {
     if (running || saving) return;
@@ -477,6 +606,20 @@ export function useWorkspace() {
     }
   }
   return {
+    settingsPage: relink ? "profiles" as const : settingsPage,
+    openSettings: (page: "general" | "profiles") => {setSettingsPage(page); setModal("settings");},
+    restrictedImport, importIds, clearImportSelection, pickImport, selectImports,
+    hdrPrefs, preparing, crossRequest,
+    answerCross: (answer: boolean | null) => {
+      crossRequest?.resolve(answer);
+      setCrossRequest(undefined);
+    },
+    hdrQueue, openLibraryHdr, openImportHdr,
+    openFolderHdr: () => {
+      if (modal !== "hdr-queue" || running || preparing) return;
+      void enqueueHdr(call<HdrPlan | null>("hdr_folder", {english: locale() === "en",
+        location: hdrPrefs.location, strength: hdrPrefs.strength}));
+    },
     note,
     setNote,
     lockPaths,
@@ -566,7 +709,6 @@ export function useWorkspace() {
     batches,
     historyTarget,
     libraryProfile,
-    historyFocus,
     historyLoading,
     historyError: translateError(historyError),
     relink,
@@ -617,7 +759,7 @@ export function useWorkspace() {
     dark,
     scanning,
     running,
-    saving,
+    saving: saving || preparing,
     groups,
     picked,
     stats,
@@ -656,8 +798,7 @@ export function useWorkspace() {
     },
     toggleTheme: () =>
       saveSettings({ ...settings, theme: dark ? "light" : "dark" }),
-    showHistory: () => showHistory(),
-    locateHistory: (key: string) => showHistory(key),
+    showHistory,
     setModal,
     modal,
     submit,

@@ -1,3 +1,4 @@
+import { video20 } from "./locales/video20";
 import { useSyncExternalStore } from "react";
 import { backend } from "./locales/backend";
 import { common } from "./locales/common";
@@ -5,6 +6,9 @@ import { setup } from "./locales/setup";
 import { imports } from "./locales/imports";
 import { library16 } from "./locales/library16";
 import { library } from "./locales/library";
+import { hdr } from "./locales/hdr";
+import { workspace18 } from "./locales/workspace18";
+import { hdrDisplay } from "./locales/hdrDisplay";
 
 export type Locale = "zh-CN" | "en";
 export type Language = Locale | "system";
@@ -15,6 +19,10 @@ const dictionary: Record<string, string> = {
   ...imports,
   ...setup,
   ...common,
+  ...hdr,
+  ...hdrDisplay,
+  ...workspace18,
+  ...video20,
 };
 const key = "alphadrop.language";
 const listeners = new Set<() => void>();

@@ -361,7 +361,7 @@ pub(crate) fn scan_with_progress(
         let kind = match extension(&p).as_str() {
             "arw" => "raw",
             "jpg" | "jpeg" => "jpg",
-            "hif" | "heif" => "heif",
+            "hif" | "heif" | "heic" => "heif",
             _ => continue,
         };
         pending.push((p, kind));
@@ -518,7 +518,7 @@ impl Seek for MetadataFile {
         Ok(self.position)
     }
 }
-fn file_exif(path: &Path) -> Option<exif::Exif> {
+pub(crate) fn file_exif(path: &Path) -> Option<exif::Exif> {
     let file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len().min(META_LIMIT as u64);
     let source = MetadataFile {
@@ -726,6 +726,9 @@ pub fn original(path: &Path) -> Result<Vec<u8>, String> {
             return Err("JPEG 文件大小在读取期间发生变化".into());
         }
         return Ok(bytes);
+    }
+    if matches!(format.as_str(), "hif" | "heif" | "heic") {
+        return heif_jpeg(path, 0);
     }
     if format != "arw" {
         return Err("该格式没有原尺寸预览".into());
@@ -1214,8 +1217,21 @@ fn override_jpeg_orientation(bytes: &mut Vec<u8>, orientation: u8) {
     bytes.splice(2..2, exif);
 }
 
+fn heif_jpeg(path: &Path, max_edge: u32) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    return crate::wic::decode_heif(path, max_edge);
+    #[cfg(not(windows))]
+    {
+        let _ = (path, max_edge);
+        Err("HEIF_EXTENSION_REQUIRED".into())
+    }
+}
+
 fn media_jpeg(path: &Path, max_edge: u16, prefer_larger: bool) -> Result<Vec<u8>, String> {
     let ext = extension(path);
+    if matches!(ext.as_str(), "hif" | "heif" | "heic") {
+        return heif_jpeg(path, u32::from(max_edge));
+    }
     if !matches!(ext.as_str(), "jpg" | "jpeg" | "arw") {
         return Err("该格式暂不支持安全缩略图".into());
     }
@@ -1228,9 +1244,33 @@ fn media_jpeg(path: &Path, max_edge: u16, prefer_larger: bool) -> Result<Vec<u8>
         let orientation = file_exif(path)
             .and_then(|e| parsed_orientation(&e))
             .unwrap_or(1);
+        #[cfg(windows)]
+        if md.len() <= ORIGINAL_LIMIT && md.len() > 64 * 1024 {
+            let mut bytes = Vec::with_capacity(md.len() as usize);
+            file.take(ORIGINAL_LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() as u64 != md.len() {
+                return Err("读取预览期间文件大小发生变化".into());
+            }
+            return decode_preview_bytes(&bytes, max_edge, orientation);
+        }
         return decode_jpeg_oriented(std::io::BufReader::new(file), max_edge, orientation);
     }
-    let bytes = prefix(path, PREVIEW_LIMIT)?;
+    // A camera thumbnail often ends well before the full embedded preview.
+    // Keep the full metadata window for orientation and continue on the same
+    // handle if the small prefix is insufficient.
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    if !prefer_larger && md.len() > META_LIMIT as u64 {
+        file.by_ref().take(META_LIMIT as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if let Ok(jpeg) = raw_preview(&bytes, max_edge, false) {
+            return Ok(jpeg);
+        }
+    }
+    file.take((PREVIEW_LIMIT - bytes.len()) as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    raw_preview(&bytes, max_edge, prefer_larger)
+}
+
+fn raw_preview(bytes: &[u8], max_edge: u16, prefer_larger: bool) -> Result<Vec<u8>, String> {
     let outer_orientation = exif_orientation(&bytes[..bytes.len().min(META_LIMIT)]);
     // Search a bounded prefix; a valid JPEG decoder must validate each candidate.
     let mut starts = 0;
@@ -1255,8 +1295,8 @@ fn media_jpeg(path: &Path, max_edge: u16, prefer_larger: bool) -> Result<Vec<u8>
                                 .push((u64::from(info.width) * u64::from(info.height), candidate));
                         }
                     }
-                } else if let Ok(thumb) = decode_jpeg_oriented(
-                    Cursor::new(candidate),
+                } else if let Ok(thumb) = decode_preview_bytes(
+                    candidate,
                     max_edge,
                     outer_orientation
                         .or_else(|| exif_orientation(candidate))
@@ -1271,8 +1311,8 @@ fn media_jpeg(path: &Path, max_edge: u16, prefer_larger: bool) -> Result<Vec<u8>
     // candidate falls back to the next embedded JPEG within the same bounds.
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, candidate) in candidates {
-        if let Ok(preview) = decode_jpeg_oriented(
-            Cursor::new(candidate),
+        if let Ok(preview) = decode_preview_bytes(
+            candidate,
             max_edge,
             outer_orientation
                 .or_else(|| exif_orientation(candidate))
@@ -1283,11 +1323,7 @@ fn media_jpeg(path: &Path, max_edge: u16, prefer_larger: bool) -> Result<Vec<u8>
     }
     Err("RAW 有界前缀中未找到可用 JPEG 预览".into())
 }
-fn decode_jpeg_oriented(
-    reader: impl Read,
-    max_edge: u16,
-    orientation: u32,
-) -> Result<Vec<u8>, String> {
+fn checked_decoder<R: Read>(reader: R) -> Result<jpeg_decoder::Decoder<R>, String> {
     let mut decoder = jpeg_decoder::Decoder::new(reader);
     decoder.set_max_decoding_buffer_size(96 * 1024 * 1024);
     decoder.read_info().map_err(|e| e.to_string())?;
@@ -1308,6 +1344,32 @@ fn decode_jpeg_oriented(
     {
         return Err("大型渐进式或无损 JPEG 暂不生成缩略图".into());
     }
+    Ok(decoder)
+}
+
+fn decode_preview_bytes(bytes: &[u8], edge: u16, orientation: u32) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        let decoder = checked_decoder(Cursor::new(bytes))?;
+        let info = decoder.info().ok_or("JPEG 缺少尺寸信息")?;
+        if info.coding_process == jpeg_decoder::CodingProcess::DctSequential
+            && info.width.max(info.height) > edge
+        {
+            let size = (u32::from(info.width), u32::from(info.height));
+            if let Ok(result) = crate::wic::jpeg_preview(bytes, size, u32::from(edge), orientation) {
+                return Ok(result);
+            }
+        }
+    }
+    decode_jpeg_oriented(Cursor::new(bytes), edge, orientation)
+}
+
+fn decode_jpeg_oriented(
+    reader: impl Read,
+    max_edge: u16,
+    orientation: u32,
+) -> Result<Vec<u8>, String> {
+    let mut decoder = checked_decoder(reader)?;
     decoder
         .scale(max_edge, max_edge)
         .map_err(|e| e.to_string())?;
@@ -1634,6 +1696,21 @@ mod tests {
         let large = image::load_from_memory(&preview(&p).unwrap()).unwrap();
         assert_eq!((small.width(), small.height()), (320, 240));
         assert_eq!((large.width(), large.height()), (1200, 800));
+    }
+    #[test]
+    fn raw_thumbnail_handles_early_and_split_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.arw");
+        let jpeg = jpeg_with_orientation(1, 640, 480);
+        for start in [4096, META_LIMIT - 8, META_LIMIT + 8] {
+            let mut raw = orientation_tiff(6).to_vec();
+            raw.resize(start, 0);
+            raw.extend_from_slice(&jpeg);
+            raw.resize(META_LIMIT + jpeg.len() + 16, 0);
+            fs::write(&path, raw).unwrap();
+            let small = image::load_from_memory(&thumbnail(&path).unwrap()).unwrap();
+            assert_eq!((small.width(), small.height()), (240, 320));
+        }
     }
     #[test]
     fn original_jpeg_retains_bytes_dimensions_and_orientation() {

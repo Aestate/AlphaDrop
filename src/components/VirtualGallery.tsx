@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { GalleryMotion } from "./GalleryMotion";
 import "./VirtualGallery.css";
 
 export type VirtualGroup<T> = { key: string; items: T[]; collapsed?: boolean };
@@ -16,9 +17,54 @@ type Layout = {
   step: number;
 };
 const HEADER = 36;
-const TOP = 12;
-const BOTTOM = 16;
-const GAP = 12;
+const TOP = 6;
+const BOTTOM = 8;
+const GAP = 4;
+
+const MIN_COLUMNS = 3;
+const MAX_COLUMNS = 9;
+const GRID_KEY = "alphadrop.grid";
+type GridMode = "landscape" | "square" | "fit";
+type GridPreference = { columns: number; mode: GridMode };
+
+function readGrid(): GridPreference {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GRID_KEY) ?? "null");
+    if (Number.isInteger(saved?.columns) && saved.columns >= MIN_COLUMNS &&
+        saved.columns <= MAX_COLUMNS) {
+      const { columns, mode, fit } = saved;
+      if (mode === "landscape" || mode === "square" || mode === "fit") {
+        return { columns, mode };
+      }
+      // Preserve the framing last saved by 1.12.6.
+      if (typeof fit === "boolean") return { columns, mode: fit ? "fit" : "square" };
+    }
+  } catch {
+    // Invalid or unavailable preferences fall back to the default view.
+  }
+  return { columns: 5, mode: "landscape" };
+}
+
+export function useGridColumns() {
+  const [grid, setGrid] = useState(readGrid);
+  const update = (next: GridPreference) => {
+    setGrid(next);
+    try {
+      localStorage.setItem(GRID_KEY, JSON.stringify(next));
+    } catch {
+      // Keep the preference for this session.
+    }
+  };
+  return {
+    ...grid,
+    min: MIN_COLUMNS,
+    max: MAX_COLUMNS,
+    setColumns: (columns: number) => update({ ...grid, columns }),
+    setMode: (mode: GridMode) => update({ ...grid, mode }),
+  };
+}
+
+export type GridColumns = ReturnType<typeof useGridColumns>;
 
 // Search the first group whose bottom extends beyond the viewport boundary.
 function firstVisible(layout: Layout[], boundary: number) {
@@ -32,6 +78,19 @@ function firstVisible(layout: Layout[], boundary: number) {
   return lo;
 }
 
+function anchoredTop(old: Layout[], layout: Layout[], before: number, total: number, height: number) {
+  const anchor = old[firstVisible(old, before)];
+  const next = anchor && layout.find(entry => entry.key === anchor.key);
+  if (!next) return 0;
+  const offset = before - anchor.top;
+  const body = Math.max(0, offset - HEADER - TOP);
+  const item = Math.floor(body / anchor.step) * anchor.columns;
+  const position = offset < HEADER + TOP ? offset :
+    HEADER + TOP + Math.floor(item / next.columns) * next.step +
+    (body % anchor.step) / anchor.step * next.step;
+  return Math.max(0, Math.min(total - height, next.top + Math.min(position, next.height - HEADER)));
+}
+
 export function VirtualGallery<G extends VirtualGroup<unknown>>({
   groups,
   view,
@@ -39,8 +98,10 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
   renderItem,
   itemKey,
   empty,
+  folder,
+  active,
   bodyHeight = 34,
-  thumbnailWidth = 170,
+  grid,
 }: {
   groups: G[];
   view: "grid" | "list";
@@ -48,10 +109,43 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
   renderItem: (item: G["items"][number], group: G) => ReactNode;
   itemKey: (item: G["items"][number]) => string | number;
   empty?: ReactNode;
+  folder?: string | null;
+  active: boolean;
   bodyHeight?: number;
-  thumbnailWidth?: number;
+  grid: GridColumns;
 }) {
+  const { columns: gridColumns, mode } = grid;
+  const fit = mode === "fit";
+  const landscape = mode === "landscape";
   const root = useRef<HTMLDivElement>(null);
+  // Switching between square modes changes only the photo crop.
+  const previousMode = useRef(mode);
+  useLayoutEffect(() => {
+    const last = previousMode.current;
+    previousMode.current = mode;
+    if (last === mode || last === "landscape" || landscape) return;
+    const element = root.current;
+    if (!element?.clientWidth || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // Read interrupted transitions before writing new keyframes.
+    const scales = new Map<Element, number>();
+    for (const animation of element.getAnimations({ subtree: true })) {
+      const effect = animation.effect;
+      if (animation.id !== "grid-fit" || !(effect instanceof KeyframeEffect) || !effect.target) continue;
+      scales.set(effect.target, Number(getComputedStyle(effect.target).scale));
+    }
+    const images = element.querySelectorAll<HTMLImageElement>(".virtual-media-grid:not(.list) .thumb img");
+    for (const img of images) {
+      const { naturalWidth: w, naturalHeight: h } = img;
+      if (!w || !h || w === h) continue;
+      const cover = Math.max(w / h, h / w);
+      const from = scales.get(img) || (fit ? cover : 1);
+      img.animate(
+        [{ objectFit: "contain", scale: from }, { objectFit: "contain", scale: fit ? 1 : cover }],
+        { id: "grid-fit", duration: 200, easing: "cubic-bezier(.2,.7,.3,1)" },
+      );
+    }
+  }, [mode, fit, landscape]);
+
   const previous = useRef<Layout[]>([]);
   const savedScroll = useRef(0);
   const hidden = useRef(false);
@@ -79,14 +173,10 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
   }, []);
   const { layout, total, columns, itemHeight, step } = useMemo(() => {
     const width = Math.max(1, viewport.width - 32);
-    const columns =
-      view === "list"
-        ? 1
-        : Math.max(1, Math.floor((width + GAP) / (thumbnailWidth + GAP)));
+    const columns = view === "list" ? 1 : gridColumns;
+    const itemWidth = (width - (columns - 1) * GAP) / columns;
     const itemHeight =
-      view === "list"
-        ? Math.max(66, bodyHeight + 24)
-        : (((width - (columns - 1) * GAP) / columns) * 2) / 3 + bodyHeight;
+      view === "list" ? Math.max(66, bodyHeight + 24) : itemWidth * (landscape ? 2 / 3 : 1);
     const step = itemHeight + (view === "list" ? 5 : GAP);
     let total = 0;
     const layout = groups.map((group) => {
@@ -100,49 +190,35 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
       return entry;
     });
     return { layout, total, columns, itemHeight, step };
-  }, [groups, viewport.width, view, bodyHeight, thumbnailWidth]);
+  }, [groups, viewport, view, bodyHeight, gridColumns, landscape]);
+
+  // Render the destination rows in the first pass, even deep in a large library.
+  // Otherwise a change in density briefly unmounts the very images being moved.
+  const previousFolder = useRef(folder);
+  const top = previousFolder.current !== folder ? 0 :
+    previous.current === layout ? scrollTop :
+    anchoredTop(previous.current, layout, savedScroll.current, total, viewport.height);
 
   useLayoutEffect(() => {
     const element = root.current;
-    const old = previous.current;
+    if (!element?.clientWidth || !element.clientHeight) return;
+    previousFolder.current = folder;
     previous.current = layout;
-    if (!element || !element.clientWidth || !element.clientHeight) return;
-    if (!old.length || !layout.length) {
-      savedScroll.current = element.scrollTop;
-      setScrollTop(element.scrollTop);
-      return;
-    }
-    const anchor = old[firstVisible(old, element.scrollTop)];
-    const next = anchor && layout.find((entry) => entry.key === anchor.key);
-    if (anchor && next) {
-      const offset = Math.max(0, element.scrollTop - anchor.top - HEADER - TOP);
-      const item = Math.floor(offset / anchor.step) * anchor.columns;
-      const withinRow = offset % anchor.step;
-      const headerOffset = element.scrollTop - anchor.top;
-      const newOffset =
-        headerOffset < HEADER + TOP
-          ? headerOffset
-          : HEADER +
-            TOP +
-            Math.floor(item / next.columns) * next.step +
-            Math.min(withinRow, next.step - 1);
-      element.scrollTop =
-        next.top + Math.min(newOffset, Math.max(0, next.height - HEADER));
-    } else {
-      element.scrollTop = 0;
-    }
+    element.scrollTop = top;
     savedScroll.current = element.scrollTop;
     setScrollTop(element.scrollTop);
-  }, [layout]);
+  }, [layout, folder]);
 
-  const start = firstVisible(layout, Math.max(0, scrollTop - 420));
+  const start = firstVisible(layout, Math.max(0, top - 420));
   const end = Math.min(
     layout.length,
-    firstVisible(layout, scrollTop + viewport.height + 420) + 1,
+    firstVisible(layout, top + viewport.height + 420) + 1,
   );
   return (
     <div
       ref={root}
+      data-fit={fit}
+      data-mode={mode}
       className="gallery-content virtual-gallery min-h-0 flex-1 overflow-y-auto"
       onScroll={(event) => {
         const element = event.currentTarget;
@@ -151,6 +227,8 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
         setScrollTop(element.scrollTop);
       }}
     >
+      <GalleryMotion root={root} folder={folder} active={active} ready={!!groups.length}
+        geometry={view === "list" ? view : gridColumns + (landscape ? "-wide" : "-square")} />
       {!groups.length ? (
         empty
       ) : (
@@ -164,7 +242,7 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
               rows,
               Math.max(
                 0,
-                Math.floor((scrollTop - 420 - entry.top - HEADER - TOP) / step),
+                Math.floor((top - 420 - entry.top - HEADER - TOP) / step),
               ),
             );
             const lastRow = Math.min(
@@ -172,7 +250,7 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
               Math.max(
                 firstRow,
                 Math.ceil(
-                  (scrollTop +
+                  (top +
                     viewport.height +
                     420 -
                     entry.top -
@@ -194,7 +272,10 @@ export function VirtualGallery<G extends VirtualGroup<unknown>>({
                     className={`media-grid virtual-media-grid ${view === "list" ? "list" : ""}`}
                     style={{
                       top: HEADER + TOP + firstRow * step,
-                      gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                      gridTemplateColumns: view === "list"
+                        ? "minmax(0, 1fr)"
+                        : `repeat(${columns}, minmax(0, 1fr))`,
+                      justifyContent: "start",
                       gridAutoRows: itemHeight,
                       gap: view === "list" ? 5 : GAP,
                     }}

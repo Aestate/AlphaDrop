@@ -24,10 +24,10 @@ export function Modal({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6 backdrop-blur-sm">
+        <Dialog.Overlay className="modal-shade fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6 backdrop-blur-sm">
           <Dialog.Content
             className={
-              "max-h-[88vh] w-full overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--panel)] p-7 text-[var(--text)] shadow-2xl outline-none " +
+              "modal-surface max-h-[88vh] w-full overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--panel)] p-7 text-[var(--text)] shadow-2xl outline-none " +
               (wide ? "max-w-4xl" : "max-w-xl")
             }
             aria-describedby={undefined}

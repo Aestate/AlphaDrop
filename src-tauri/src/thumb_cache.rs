@@ -21,7 +21,15 @@ const TARGET: u64 = 192 * 1024 * 1024;
 pub fn thumbnail(cache_dir: &Path, path: &Path) -> Result<Vec<u8>, String> {
     #[cfg(windows)]
     if crate::media::is_video(path) {
-        return thumbnail_with(cache_dir, path, crate::video::thumbnail);
+        return thumbnail_with(cache_dir, path, |path| {
+            // Some unsupported XAVC profiles stall inside Media Foundation before
+            // it can return an error. Only use it for builds without libmpv.
+            if crate::app::mpv::available() {
+                crate::app::mpv::thumbnail(path)
+            } else {
+                crate::video::thumbnail(path)
+            }
+        });
     }
     thumbnail_with(cache_dir, path, crate::media::thumbnail)
 }
@@ -49,6 +57,57 @@ fn thumbnail_with(
         }
     }
     Ok(bytes)
+}
+
+// The viewer can be closed and reopened without re-encoding recently seen
+// images. Full previews stay in RAM only, separately from the thumbnail files.
+#[derive(Default)]
+pub(crate) struct PreviewCache {
+    entries: Mutex<std::collections::VecDeque<([u8; 32], Vec<u8>)>>,
+}
+
+impl PreviewCache {
+    const LIMIT: usize = 24 * 1024 * 1024;
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
+
+    // Caller first resolves the current token, source path and link checks.
+    pub(crate) fn get(
+        &self,
+        path: &Path,
+        decode: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
+        let Some(key) = fingerprint(path) else { return decode(path) };
+        if let Ok(mut entries) = self.entries.lock() {
+            if let Some(i) = entries.iter().position(|(k, _)| k == &key) {
+                let entry = entries.remove(i).unwrap();
+                let bytes = entry.1.clone();
+                entries.push_front(entry);
+                return Ok(bytes);
+            }
+        }
+        // Do not serialize unrelated reads or trust results across a replacement.
+        let bytes = decode(path)?;
+        if bytes.len() <= Self::LIMIT && fingerprint(path) == Some(key) {
+            if let Ok(mut entries) = self.entries.lock() {
+                entries.retain(|(k, _)| k != &key);
+                let mut total = entries.iter().map(|(_, b)| b.len()).sum::<usize>() + bytes.len();
+                while total > Self::LIMIT || entries.len() >= 32 {
+                    if let Some((_, old)) = entries.pop_back() {
+                        total -= old.len();
+                    } else {
+                        break;
+                    }
+                }
+                entries.push_front((key, bytes.clone()));
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 fn fingerprint(path: &Path) -> Option<[u8; 32]> {
@@ -257,7 +316,9 @@ fn collect(dir: &Path) -> Result<u64, ()> {
     let mut total = 0u64;
     for entry in fs::read_dir(dir).map_err(|_| ())? {
         let Ok(entry) = entry else { continue };
-        let Ok(md) = fs::symlink_metadata(entry.path()) else {
+        // On Windows directory enumeration already returned size, attributes
+        // and timestamps. DirEntry::metadata does not follow symlinks.
+        let Ok(md) = entry.metadata() else {
             continue;
         };
         if !plain(&md) || !md.is_file() {
@@ -338,6 +399,50 @@ mod tests {
         assert_eq!(manage(temp.path(), true).unwrap(), 0);
         assert_eq!(fs::read(other).unwrap(), b"keep");
         assert!(!ours.exists());
+    }
+    #[test]
+    fn viewer_preview_reuses_only_unchanged_files() {
+        let (_root, source, _) = setup();
+        let cache = PreviewCache::default();
+        cache.get(&source, |_| Ok(vec![7])).unwrap();
+        assert_eq!(cache.get(&source, |_| panic!("unexpected decode")).unwrap(), vec![7]);
+        fs::write(&source, b"different").unwrap();
+        cache.get(&source, |p| {
+            fs::write(p, b"replaced mid-decode").unwrap();
+            Ok(vec![8])
+        }).unwrap();
+        assert_eq!(cache.get(&source, |_| Ok(vec![9])).unwrap(), vec![9]);
+        cache.clear();
+        assert!(cache.get(&source, |_| Err("decode error".into())).is_err());
+        assert_eq!(cache.get(&source, |_| Ok(vec![10])).unwrap(), vec![10]);
+    }
+
+    #[test]
+    fn viewer_cache_is_bounded_and_promotes_hits() {
+        let (root, source, _) = setup();
+        let cache = PreviewCache::default();
+        cache.get(&source, |_| Ok(vec![1])).unwrap();
+        for i in 0..32 {
+            let p = root.path().join(i.to_string());
+            fs::write(&p, b"photo").unwrap();
+            cache.get(&p, |_| Ok(vec![2])).unwrap();
+            cache.get(&source, |_| panic!("hot item evicted")).unwrap();
+        }
+        assert_eq!(cache.entries.lock().unwrap().len(), 32);
+        let large = root.path().join("large");
+        fs::write(&large, b"large").unwrap();
+        cache.get(&large, |_| Ok(vec![0; PreviewCache::LIMIT])).unwrap();
+        assert_eq!(cache.entries.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cache_inventory_counts_only_regular_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(filename(&[1; 32])), [0; 57]).unwrap();
+        fs::write(dir.path().join(filename(&[2; 32])), [0; 19]).unwrap();
+        fs::create_dir(dir.path().join(filename(&[3; 32]))).unwrap();
+        fs::write(dir.path().join("other.bin"), [0; 100]).unwrap();
+        assert_eq!(collect(dir.path()), Ok(76));
     }
     #[test]
     fn hit_avoids_decoder() {

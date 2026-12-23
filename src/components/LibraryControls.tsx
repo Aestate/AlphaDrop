@@ -1,14 +1,22 @@
+import type { GridColumns } from "./VirtualGallery";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
-  CheckSquare,
+  Columns2,
+  RectangleHorizontal,
+  Square,
+  Scan,
+  X,
   ChevronDown,
   Download,
   FileType,
   Flag,
   Image as ImageIcon,
+  Minus,
+  Plus,
+  Sun,
   LayoutGrid,
   Layers,
   List,
@@ -21,7 +29,7 @@ import type { Edits } from "./ViewerEdits";
 import { t } from "../i18n";
 
 type Flag = Edits["flag"];
-export type Format = "all" | "raw" | "jpg" | "heif" | "video";
+export type Format = "all" | "raw" | "jpg" | "heif" | "video" | "hdr";
 export type LibraryFilters = {
   folder: string | null;
   query: string;
@@ -55,6 +63,7 @@ const formats: { value: Format; label: string }[] = [
   { value: "all", label: "全部格式" },
   { value: "raw", label: "RAW" },
   { value: "jpg", label: "JPG" },
+  { value: "hdr", label: "Ultra HDR" },
   { value: "heif", label: "HEIF" },
   { value: "video", label: "视频" },
 ];
@@ -65,9 +74,9 @@ export function LibraryControls({
   tags,
   merge,
   setMerge,
-  cleanUp,
   exportPhotos,
-  canCleanUp,
+  createHdr,
+  canHdr,
   canExport,
 }: {
   filters: LibraryFilters;
@@ -75,24 +84,14 @@ export function LibraryControls({
   tags: string[];
   merge: boolean;
   setMerge: (value: boolean) => void;
-  cleanUp: () => void;
   exportPhotos: () => void;
-  canCleanUp: boolean;
+  createHdr: () => void;
+  canHdr: boolean;
   canExport: boolean;
 }) {
   const { query, minRating, format, tag, flag } = filters;
   return (
     <div className="library-controls library-filterbar">
-      <label className="library-search">
-        <Search size={14} className="shrink-0" />
-        <input
-          type="search"
-          aria-label={t("搜索文件名")}
-          placeholder={t(tags.length ? "搜索文件名或标签" : "搜索文件名")}
-          value={query}
-          onChange={(event) => update({ query: event.target.value })}
-        />
-      </label>
       <OptionsMenu
         label={t("格式筛选")}
         compactIcon={<FileType size={14} />}
@@ -149,12 +148,20 @@ export function LibraryControls({
         <Layers size={14} aria-hidden="true" />
         <span className="library-button-label">{t("合并 RAW+JPG")}</span>
       </button>
-      {flag === "reject" && (
-        <CleanUpButton disabled={!canCleanUp} onClick={cleanUp} />
-      )}
-      {flag === "favorite" && (
+      {flag === "favorite" && canExport && (
         <ExportButton disabled={!canExport} onClick={exportPhotos} />
       )}
+      {canHdr && <HdrButton onClick={createHdr} filtered />}
+      <label className="library-search">
+        <Search size={14} className="shrink-0" />
+        <input
+          type="search"
+          aria-label={t("搜索文件名")}
+          placeholder={t(tags.length ? "搜索文件名或标签" : "搜索文件名")}
+          value={query}
+          onChange={(event) => update({ query: event.target.value })}
+        />
+      </label>
     </div>
   );
 }
@@ -258,7 +265,7 @@ export function OptionsMenu<T extends string | number>({
         disabled={disabled}
         aria-label={label}
         title={
-          (icon || compactIcon) && selected
+          icon ? label : compactIcon && selected
             ? `${label} · ${selected.label}`
             : undefined
         }
@@ -343,18 +350,13 @@ export function OptionsMenu<T extends string | number>({
 export function LibraryViewOptions({
   view,
   setView,
-  thumbnailWidth,
-  setThumbnailWidth,
-  selecting,
-  toggleSelection,
+  grid,
 }: {
   view: "grid" | "list";
   setView: (view: "grid" | "list") => void;
-  thumbnailWidth: number;
-  setThumbnailWidth: (width: number) => void;
-  selecting: boolean;
-  toggleSelection: () => void;
+  grid: GridColumns;
 }) {
+  const ShapeIcon = grid.mode === "landscape" ? RectangleHorizontal : grid.mode === "square" ? Square : Scan;
   const zoomId = useId();
   const zoom = useRef<HTMLDivElement>(null);
   const zoomButton = useRef<HTMLButtonElement>(null);
@@ -389,42 +391,47 @@ export function LibraryViewOptions({
         <button
           type="button"
           className="icon-btn compact library-zoom-trigger"
-          aria-label={t("缩略图尺寸")}
+          aria-label={t("图片大小")}
           aria-controls={zoomId}
           aria-expanded={zoomOpen}
-          title={t("缩略图尺寸")}
+          title={t("图片大小")}
           disabled={view === "list"}
           ref={zoomButton}
           onClick={() => setZoomOpen(!zoomOpen)}
         >
           <ImageIcon size={14} aria-hidden="true" />
+          <span>{t("图片大小")}</span>
         </button>
-        <label id={zoomId} className="library-zoom" title={t("缩略图尺寸")}>
-          <ImageIcon size={14} aria-hidden="true" />
+        <label id={zoomId} className="library-zoom" title={t("图片大小")}>
+          <span className="library-zoom-label">{t("图片大小")}</span>
+          <Minus size={11} aria-hidden="true" />
           <input
             type="range"
-            aria-label={t("缩略图尺寸")}
-            min={110}
-            max={320}
-            step={10}
-            value={thumbnailWidth}
-            aria-valuetext={t("{n} 像素", { n: thumbnailWidth })}
+            aria-label={t("图片大小")}
+            min={0}
+            max={grid.max - grid.min}
+            step={1}
+            value={grid.max - grid.columns}
+            aria-valuetext={t("每行 {n} 张", {n: grid.columns})}
+            title={t("每行 {n} 张", {n: grid.columns})}
             disabled={view === "list"}
-            onChange={(event) => setThumbnailWidth(event.target.valueAsNumber)}
+            onChange={(event) => grid.setColumns(grid.max - event.target.valueAsNumber)}
           />
+          <Plus size={11} aria-hidden="true" />
         </label>
       </div>
-      <button
-        type="button"
-        className="library-toggle library-select-toggle"
-        aria-pressed={selecting}
-        aria-label={t("多选")}
-        title={t("多选（也可按住 Ctrl/⌘ 点击）")}
-        onClick={toggleSelection}
-      >
-        <CheckSquare size={13} />
-        <span className="library-button-label">{t("多选")}</span>
-      </button>
+      <OptionsMenu
+        label={t("缩略图比例")}
+        value={grid.mode}
+        choose={grid.setMode}
+        disabled={view === "list"}
+        icon={<ShapeIcon size={16} />}
+        options={[
+          { value: "landscape", label: t("横幅 3:2") },
+          { value: "square", label: t("方格填充") },
+          { value: "fit", label: t("完整预览") },
+        ]}
+      />
       <button
         type="button"
         className={`icon-btn compact ${view === "grid" ? "active" : ""}`}
@@ -457,9 +464,10 @@ export function LibraryBatch({
   clearSelection,
   compare,
   apply,
-  cleanUp,
+  removeSelected,
   exportPhotos,
-  canCleanUp,
+  createHdr,
+  canHdr,
   canExport,
 }: {
   count: number;
@@ -469,9 +477,10 @@ export function LibraryBatch({
   clearSelection: () => void;
   compare: () => void;
   apply: (change: BatchChange) => Promise<boolean>;
-  cleanUp: () => void;
+  removeSelected: () => void;
   exportPhotos: () => void;
-  canCleanUp: boolean;
+  createHdr: () => void;
+  canHdr: boolean;
   canExport: boolean;
 }) {
   return (
@@ -483,72 +492,91 @@ export function LibraryBatch({
       <span className="library-batch-count" role="status">
         {t("已选 {n} 项", { n: count })}
       </span>
-      <OptionsMenu
-        label={t("批量星级")}
-        placeholder={t("设置星级")}
-        disabled={!editable || busy}
-        options={ratings.map((value) => ({
-          value,
-          label: t(value === 0 ? "取消星级" : value === 1 ? "1 星" : "{n} 星", {
-            n: value,
-          }),
-        }))}
-        choose={(rating) => void apply({ rating })}
-      />
-      <form
-        className="library-batch-tag"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const form = event.currentTarget;
-          const input = form.elements.namedItem("tag") as HTMLInputElement;
-          if (await apply({ tag: input.value.trim() })) form.reset();
-        }}
-      >
-        <input
-          name="tag"
-          aria-label={t("批量标签")}
-          placeholder={t("输入标签")}
-          disabled={!editable || busy}
+      {editable && <>
+        <OptionsMenu
+          label={t("批量星级")}
+          icon={<Star size={16} />}
+          disabled={busy}
+          options={ratings.map(value => ({
+            value,
+            label: t(value === 0 ? "取消星级" : value === 1 ? "1 星" : "{n} 星", { n: value }),
+          }))}
+          choose={rating => void apply({ rating })}
         />
-        <button
-          type="submit"
-          className="library-toggle"
-          title={t("留空可清除标签")}
-          disabled={!editable || busy}
-        >
-          {t("应用标签")}
-        </button>
-      </form>
-      <OptionsMenu
-        label={t("批量标记")}
-        placeholder={t("设置标记")}
-        disabled={!editable || busy}
-        options={flagOptions()}
-        choose={(flag) => void apply({ flag })}
-      />
-      <button
-        type="button"
-        className="library-toggle"
-        disabled={!comparable || busy}
-        onClick={compare}
-      >
-        {t("对比两张")}
-      </button>
-      <CleanUpButton disabled={!canCleanUp || busy} onClick={cleanUp} />
-      <ExportButton disabled={!canExport || busy} onClick={exportPhotos} />
-      <button
-        type="button"
-        className="library-toggle"
-        disabled={!count || busy}
-        onClick={clearSelection}
-      >
-        {t("取消选择")}
+        <OptionsMenu label={t("批量标记")} icon={<Flag size={16} />} disabled={busy}
+          options={flagOptions()} choose={flag => void apply({ flag })} />
+        <BatchTag apply={apply} busy={busy} />
+      </>}
+      {comparable && <button type="button" className="library-toggle library-photo-action"
+        aria-label={t("对比两张")} title={t("对比两张")} disabled={busy} onClick={compare}>
+        <Columns2 size={15} /><span className="library-button-label">{t("对比两张")}</span>
+      </button>}
+      {canExport && <ExportButton disabled={busy} onClick={exportPhotos} />}
+      {canHdr && <HdrButton disabled={busy} onClick={createHdr} />}
+      <DeleteSelectionButton disabled={busy} onClick={removeSelected} />
+      <button type="button" className="icon-btn compact" aria-label={t("取消选择")}
+        title={t("取消选择")} disabled={!count || busy} onClick={clearSelection}>
+        <X size={15} />
       </button>
     </div>
   );
 }
 
-function CleanUpButton({
+function BatchTag({ apply, busy }: {
+  apply: (change: BatchChange) => Promise<boolean>;
+  busy: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div ref={root} onKeyDown={event => {
+      if (open && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    }}>
+      <button ref={trigger} type="button" className="icon-btn compact" aria-expanded={open}
+        title={t("编辑标签")} aria-label={t("编辑标签")} disabled={busy} onClick={() => setOpen(!open)}>
+        <Tag size={16} />
+      </button>
+      {open && <form className="library-batch-tag" onSubmit={async event => {
+        event.preventDefault();
+        const input = event.currentTarget.elements.namedItem("tag") as HTMLInputElement;
+        if (await apply({tag: input.value.trim()})) {
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}>
+        <input autoFocus name="tag" aria-label={t("批量标签")} placeholder={t("输入标签")} disabled={busy} />
+        <button type="submit" className="library-toggle" title={t("留空可清除标签")} disabled={busy}>
+          {t("应用标签")}
+        </button>
+      </form>}
+    </div>
+  );
+}
+
+export function DeleteSelectionButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="library-toggle library-photo-action batch-delete"
+      aria-label={t("删除所选")} title={t("删除所选") + " (Delete)"} disabled={disabled} onClick={onClick}>
+      <Trash2 size={15} /><span className="library-button-label">{t("删除所选")}</span>
+    </button>
+  );
+}
+
+export function CleanUpButton({
   disabled,
   onClick,
 }: {
@@ -558,7 +586,7 @@ function CleanUpButton({
   return (
     <button
       type="button"
-      className="library-toggle library-photo-action"
+      className="library-toggle library-photo-action library-cleanup-action"
       aria-label={t("清理废片")}
       title={t("清理废片")}
       disabled={disabled}
@@ -588,6 +616,24 @@ function ExportButton({
     >
       <Download size={13} aria-hidden="true" />
       <span className="library-button-label">{t("导出小图")}</span>
+    </button>
+  );
+}
+
+function HdrButton({
+  disabled,
+  filtered,
+  onClick,
+}: {
+  disabled?: boolean;
+  filtered?: boolean;
+  onClick: () => void;
+}) {
+  const label = t(filtered ? "为当前筛选生成 Ultra HDR 副本" : "为所选照片生成 Ultra HDR 副本");
+  return (
+    <button type="button" className="library-toggle library-photo-action library-hdr-action" aria-label={label} title={label} disabled={disabled} onClick={onClick}>
+      <Sun size={13} aria-hidden="true" />
+      <span className="library-button-label">Ultra HDR</span>
     </button>
   );
 }

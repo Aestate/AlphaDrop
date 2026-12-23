@@ -225,6 +225,8 @@ export function Modals({ ui }: { ui: Workspace }) {
   if (modal === "settings")
     return (
       <SettingsModal
+          settingsPage={ui.settingsPage}
+          hdrPrefs={ui.hdrPrefs}
         settings={ui.relink ?? ui.settings}
         error={translateError(ui.notice)}
         onClose={closeModal}
@@ -304,7 +306,7 @@ export function Modals({ ui }: { ui: Workspace }) {
                 {t("受保护文件将保留。")}
               </p>
             )}
-            {ui.profile?.clear_index && (
+            {!ui.restrictedImport && ui.profile?.clear_index && (
               <p className="text-xs leading-relaxed text-[var(--warn)]">
                 {t("整卡清空后，将备份并校验 AVF_INFO，再清理索引。")}
               </p>

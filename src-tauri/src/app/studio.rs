@@ -27,6 +27,9 @@ pub(super) async fn open_viewer(app: AppHandle, selection: Selection) -> Result<
     } else {
         WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App("index.html".into()))
             .title("AlphaDrop")
+            // Set both surfaces before Windows shows the first frame.
+            .theme(Some(tauri::Theme::Dark))
+            .background_color(tauri::window::Color(11, 11, 13, 255))
             .inner_size(1160., 800.)
             .min_inner_size(740., 520.)
             .center()
@@ -128,6 +131,7 @@ fn photo_path(app: &AppHandle, token: &str, group: usize) -> Result<PathBuf, Str
 
 #[derive(Serialize)]
 pub(super) struct Details {
+    hdr: bool,
     name: String,
     size: u64,
     stamp: String,
@@ -154,6 +158,7 @@ pub(super) async fn photo_details(
             Edits::default()
         };
         Ok(Details {
+            hdr: hdr::has_hdr(&app.state::<Session>(), &path),
             name: path
                 .file_name()
                 .unwrap_or_default()

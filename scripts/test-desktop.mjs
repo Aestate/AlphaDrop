@@ -237,8 +237,23 @@ try {
     saved.profiles[0].template === customized && saved.profiles[0].split,
     "目录格式和分目录选项已保存",
   );
+  const importGrid = page.locator(".import-gallery");
+  const sizeControl = importGrid.locator("input[type=range]");
+  async function framing(root, choice, label = "缩略图比例") {
+    await root.getByRole("button",{name:label, exact:true}).click();
+    await page.getByRole("menuitemradio",{name:choice, exact:true}).click();
+  }
+  verify(await importGrid.locator(".virtual-gallery").getAttribute("data-mode") === "landscape",
+    "首次使用默认横幅 3:2");
+  await framing(importGrid,"Fit entire image","Thumbnail framing");
+  await sizeControl.press("End");
   await page.reload();
   await page.locator(".profile-trigger").filter({ hasText: "旅拍" }).waitFor();
+  await importGrid.locator('.virtual-gallery[data-mode="fit"]').waitFor();
+  verify(await sizeControl.getAttribute("aria-valuetext") === "3 per row", "重载保留完整预览和每行 3 张");
+  await framing(importGrid,"Landscape 3:2","Thumbnail framing");
+  await sizeControl.press("ArrowLeft");
+  await sizeControl.press("ArrowLeft");
   const enButton = (name) => page.getByRole("button", { name, exact: true });
   await enButton("Detailed plan").click();
   const paths = await page
@@ -268,7 +283,7 @@ try {
     await page.getByRole("menuitem", { name, exact: true }).click();
   };
   await managePreset("Manage presets…");
-  await page.getByText("External photo editors", { exact: true }).waitFor();
+  verify(!(await page.getByText("External photo editors", { exact: true }).count()), "预设设置单独显示归档选项");
   await format.waitFor();
   verify(
     (await format.innerText()).includes(examples[6]) &&
@@ -276,6 +291,10 @@ try {
     "设置读取欢迎页保存的模板",
   );
   await assertTranslated(page.getByRole("dialog"), "设置");
+  verify(await page.locator(".settings-nav-links").evaluate(nav => {
+    const [a,b] = [...nav.children].map(node => node.getBoundingClientRect());
+    return a.bottom <= b.top && Math.abs(a.left-b.left) < 1;
+  }), "设置左侧常驻纵向导航");
   await capture("settings-en");
   await format.press("ArrowDown");
   await options.first().waitFor();
@@ -294,6 +313,9 @@ try {
       .includes("2026/06/08/RAW"),
     "设置切换预设同步更新预览",
   );
+  await enButton("General").click();
+  await page.getByText("External photo editors", { exact: true }).waitFor();
+  await assertTranslated(page.getByRole("dialog"), "通用设置");
   await language("zh-CN");
   await page.getByRole("button", { name: "保存设置" }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -472,6 +494,14 @@ try {
       (t) => document.documentElement.dataset.theme === t,
       theme,
     );
+    const palette = await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      const transitions = document.documentElement.getAnimations();
+      await Promise.all(transitions.map(a => a.finished));
+      return transitions.map(a => a.transitionProperty);
+    });
+    if (theme === "light") verify(palette.includes("--canvas") ||
+      await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches), "切换主题平滑过渡主画布颜色");
     const dimensions = await page.evaluate(() => {
       const rect = (selector) => {
         const r = document.querySelector(selector).getBoundingClientRect();
@@ -510,7 +540,7 @@ try {
       .evaluate((e) => e.offsetWidth / e.offsetHeight);
     verify(
       cardHeight === 64 && Math.abs(ratio - 1.5) < 0.02,
-      theme + " 卡片64px、图片3:2",
+      theme + " 卡片64px、3:2 横幅缩略图",
     );
     const master = page.getByRole("switch", {
       name: "导完删除源文件",
@@ -567,13 +597,27 @@ try {
   }
   const button = (name) => page.getByRole("button", { name, exact: true });
   const tab = (name) => page.getByRole("tab", { name, exact: true });
+  async function switchWorkspace(name) {
+    await tab(name).click();
+    await page.getByRole("tab",{name,exact:true,selected:true}).waitFor();
+  }
+  async function checkViewerTheme(win, scenario) {
+    const colors = await win.locator(".viewer-toolbar").evaluate(async bar => ({
+      title: await window.__TAURI_INTERNALS__.invoke("plugin:window|theme", {label: "viewer"}),
+      scheme: getComputedStyle(bar).colorScheme,
+      background: getComputedStyle(bar).backgroundColor,
+    }));
+    verify(colors.title === "dark" && colors.scheme === "dark" &&
+      colors.background === "rgb(18, 18, 21)", scenario + " · 预览标题栏与工具栏均为深色");
+  }
   async function openPhoto(label) {
     const opened = context.waitForEvent("page", { timeout: 12000 });
     await button(label).click();
     const win = await opened;
     win.setDefaultTimeout(12000);
     win.on("pageerror", (e) => errors.push(e.message));
-    await win.locator("main img").waitFor();
+    await win.locator("main img").first().waitFor();
+    await checkViewerTheme(win, label);
     return win;
   }
   const closePhoto = async (win) => {
@@ -586,6 +630,127 @@ try {
     );
   };
   const importTile = page.locator(".import-media").first();
+  await importTile.hover();
+  const verifyWidths = async (root, label, count) => {
+    const cdp = await context.newCDPSession(page);
+    const samples = [];
+    try {
+      for (const width of [780, 1600, 1000]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {width, height:640, deviceScaleFactor:1, mobile:false});
+        await page.waitForFunction(w => innerWidth === w, width);
+        await delay(160);
+        const sample = await root.evaluate(el => {
+          const grid = el.querySelector(".virtual-media-grid");
+          const cell = grid.firstElementChild.getBoundingClientRect();
+          const slider = el.querySelector("input[type=range]");
+          return {
+            width: innerWidth, columns:getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+            position: [slider.min,slider.max,slider.value].join("/"),
+            size:cell.width, height:cell.height, ratio:el.querySelector(".virtual-gallery").dataset.mode === "landscape" ? 1.5 : 1,
+            overflow:el.scrollWidth > el.clientWidth + 1,
+          };
+        });
+        if (count === 9 && width === 780) {
+          verify(await root.evaluate(el => {
+            const check = el.querySelector(".media-selection-check").getBoundingClientRect();
+            const lock = el.querySelector(".media-lock-action").getBoundingClientRect();
+            return check.width >= 24 && lock.width >= 24 && check.right <= lock.left;
+          }), "最窄窗口每行 9 张时勾选与保护热区分离");
+        }
+        samples.push(sample);
+      }
+    } finally {
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+      await cdp.detach();
+      await delay(180);
+    }
+    evidence.gridWidths ??= {};
+    evidence.gridWidths[label] = samples;
+    verify(samples.every(x => x.columns === count && x.position === samples[0].position &&
+      !x.overflow && Math.abs(x.size - x.height * x.ratio) < 1) &&
+      samples[0].size < samples[2].size && samples[2].size < samples[1].size,
+      label + " 780/1600/1000px 切换窗口宽度，固定每行 " + count + " 张、滑条不漂移");
+  };
+  const switchFit = async (root, fit, label) => {
+    const photo = root.locator(".thumb img").first();
+    await photo.waitFor();
+    const before = await photo.elementHandle();
+    await before.evaluate(img => img.decode());
+    const top = await root.locator(".virtual-gallery").evaluate(el => el.scrollTop);
+    await framing(root,fit ? "完整预览" : "方格填充");
+    await delay(260);
+    verify(await before.evaluate((img, {fit,top}) => {
+      const rect = img.getBoundingClientRect();
+      return img.isConnected && img.complete && Math.abs(rect.width-rect.height)<1 &&
+        getComputedStyle(img).objectFit === (fit ? "contain" : "cover") &&
+        img.closest(".virtual-gallery").scrollTop === top;
+    }, {fit,top}), label + "切换时保留图片节点与滚动位置");
+  };
+  await verifyWidths(importGrid,"导入",5);
+  await sizeControl.press("Home");
+  await verifyWidths(importGrid,"密集",9);
+  for (let i=0;i<4;i++) await sizeControl.press("ArrowRight");
+  await switchFit(importGrid,true,"导入完整预览");
+  await switchFit(importGrid,false,"导入方格填充");
+  const initialWidth = (await importTile.boundingBox()).width;
+  await sizeControl.press("End");
+  await page.waitForFunction(w => document.querySelector(".import-media").getBoundingClientRect().width > w,initialWidth);
+  verify((await importTile.boundingBox()).width > initialWidth, "拖动图片大小即时放大照片");
+  await sizeControl.press("ArrowLeft");
+  await sizeControl.press("ArrowLeft");
+  await importTile.hover();
+  verify(await importTile.evaluate(tile => {
+    const rect = tile.getBoundingClientRect();
+    const label = tile.querySelector(".media-body > span").getBoundingClientRect();
+    return Math.abs(rect.bottom - label.bottom) <= 9;
+  }), "导入悬停文件名紧贴下边缘");
+  const pickMedia = async (name) => {
+    const check = page.getByRole("checkbox", { name, exact: true });
+    await check.locator("..").hover();
+    await check.click();
+  };
+  const importHeight = await page.locator(".import-gallery .gallery-toolbar").evaluate(el=>el.offsetHeight);
+  verify(importHeight === 40 && !await button("多选").count(), "导入主工具栏 40px，无多选模式");
+  const pickBox = importTile.locator(".media-selection-check");
+  await pickBox.click();
+  verify(await page.locator(".import-batch").isVisible(), "左上角勾选显示批量操作");
+  verify(await pickBox.evaluate(el => getComputedStyle(el,"::before").width === "16px" && el.offsetWidth>=24), "勾选框视觉尺寸与点击区域分离");
+  const batchSource = page.locator("[data-batch-removal]");
+  await page.keyboard.press("Delete");
+  await batchSource.getByText("选择要删除文件的卡，其他卡保持不变。").waitFor();
+  verify(await button("确认删除").isDisabled() && !await batchSource.locator('[aria-pressed=true]').count(),
+    "Delete 只打开确认，双卡默认不选卡");
+  await batchSource.getByRole("button", {name:/Card-B/}).click();
+  await button("确认删除 2 个文件").waitFor();
+  await batchSource.getByRole("button", {name:/Card-A/}).click();
+  await button("确认删除 1 个文件").waitFor();
+  verify(!await batchSource.getByText(/DSC00001.ARW/).count(), "切换来源后仅列出指定卡文件");
+  await capture("source-batch");
+  await button("取消").click();
+  const selectedViewer = await openPhoto("查看 DSC00001");
+  for (const theme of ["dark", "light"]) {
+    await page.getByTitle("切换主题", { exact: true }).click();
+    await page.waitForFunction(t => document.documentElement.dataset.theme === t, theme);
+    await checkViewerTheme(selectedViewer, "主窗口切换 " + theme);
+  }
+  await selectedViewer.bringToFront();
+  await selectedViewer.getByRole("button", {name:"照片信息",exact:true}).click();
+  await selectedViewer.locator(".viewer-info").waitFor({state:"hidden"});
+  await selectedViewer.getByRole("button", {name:"亮度直方图",exact:true}).click();
+  await selectedViewer.getByLabel("预览亮度直方图").waitFor();
+  await closePhoto(selectedViewer);
+  verify(await pickBox.getAttribute("aria-checked")==="true", "查看大图不改变导入选择");
+  await pickBox.click();
+  verify(!await page.locator(".import-batch").count() && await importButton.isEnabled(), "取消最后一项回到日期导入");
+  await importTile.hover();
+  await pickBox.click();
+  await inspectPlan(2);
+  await page.locator(".import-batch").getByRole("button", {name:"反选"}).click();
+  verify(await importButton.isDisabled(), "空选不允许扩大为整卡导入");
+  await page.keyboard.press("Control+a");
+  verify(await importButton.isEnabled(), "Ctrl+A 恢复选中");
+  await page.keyboard.press("Escape");
+  verify(!(await page.locator(".import-batch").count()), "Esc 退出导入多选");
   const lockAction = importTile.locator(".media-lock-action");
   await page.mouse.move(0, 0);
   await page.waitForFunction(
@@ -593,12 +758,13 @@ try {
       getComputedStyle(document.querySelector(".media-lock-action")).opacity ===
       "0",
   );
-  await importTile.hover();
-  await page.waitForFunction(
-    () =>
-      getComputedStyle(document.querySelector(".media-lock-action")).opacity ===
-      "1",
-  );
+  // Let the native window settle after the plan dialog returns focus.
+  for (const x of [42, 52, 62]) {
+    await importTile.hover({position:{x,y:42}});
+    await page.waitForTimeout(220);
+    if (await lockAction.evaluate(el => getComputedStyle(el).opacity === "1")) break;
+  }
+  verify(await lockAction.evaluate(el => getComputedStyle(el).opacity === "1"), "悬停显示保护按钮");
   verify(
     (await lockAction.locator("svg.lucide-lock-open").count()) === 1,
     "未保护照片悬停显示开锁图标",
@@ -665,6 +831,14 @@ try {
   );
   await button("完成").click();
   const cardWindow = await openPhoto("查看 DSC00001");
+  const viewerToggle = name => cardWindow.getByRole("button", {name,exact:true});
+  verify(await viewerToggle("照片信息").getAttribute("aria-pressed") === "false" &&
+    !await cardWindow.locator(".viewer-info").count() &&
+    await viewerToggle("亮度直方图").getAttribute("aria-pressed") === "true",
+    "关闭并重开独立大图，保留隐藏信息栏与显示直方图");
+  await viewerToggle("亮度直方图").click();
+  await viewerToggle("照片信息").click();
+  await cardWindow.locator(".viewer-info").waitFor();
   const viewer = page.getByRole("dialog");
   await cardWindow.locator("main img").click({ button: "right" });
   await cardWindow.getByRole("menuitem", { name: "复制文件" }).waitFor();
@@ -708,11 +882,63 @@ try {
       (await portrait(page.locator(".thumb img").first())),
     "EXIF 6 同时校正大图与缩略图",
   );
-  await cardWindow.getByRole("button", { name: "放大" }).click();
+  const photo = cardWindow.locator("main img");
+  const canvas = cardWindow.locator(".viewer-canvas");
+  await photo.click();
+  await cardWindow.getByRole("button",{name:"适应窗口",exact:true}).waitFor();
+  await photo.click();
+  await cardWindow.getByRole("button",{name:"放大",exact:true}).waitFor();
+  verify(true,"单击放大，再单击还原");
+  await photo.click();
+  const bounds = await canvas.boundingBox();
+  const x0=bounds.x+bounds.width/2, y0=bounds.y+bounds.height/2;
+  const center = cardWindow.locator(".viewer-canvas-center");
+  const beforeDrag=await center.evaluate(el=>el.style.top);
+  await cardWindow.mouse.move(x0,y0);
+  await cardWindow.mouse.down();
+  await cardWindow.locator('.viewer-canvas[data-dragging="true"]').waitFor();
+  await cardWindow.mouse.move(x0,y0+48,{steps:5});
+  await cardWindow.mouse.up();
+  verify(beforeDrag!==await center.evaluate(el=>el.style.top) && await canvas.getAttribute("data-dragging")==="false", "按住拖动移动大图，松开不缩小");
+  verify(await cardWindow.locator(".viewer-toolbar button").last().getAttribute("aria-label")==="并排比较", "比较入口独立在最右侧");
   verify(
     await cardWindow.getByRole("button", { name: "适应窗口" }).isVisible(),
     "导入页可打开大图并缩放",
   );
+  async function checkPixelGrid(win, panes) {
+    const frame = win.locator(".viewer-canvas").first();
+    const wheel = deltaY => frame.evaluate((canvas, deltaY) => {
+      const rect = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new WheelEvent("wheel", {
+        clientX: rect.x + rect.width/2, clientY: rect.y + rect.height/2,
+        deltaY, cancelable:true,
+      }));
+    }, deltaY);
+    for (let i=0; i<7 && await win.locator(".viewer-pixel-grid").count() < panes; i++) {
+      await wheel(-400);
+      await delay(70);
+    }
+    await win.locator(".viewer-pixel-grid").nth(panes-1).waitFor();
+    verify(await win.locator(".viewer-canvas").evaluateAll(frames => frames.every(el => {
+      const img=el.querySelector("img"), grid=el.querySelector(".viewer-pixel-grid");
+      const style=getComputedStyle(grid);
+      const step=parseFloat(style.backgroundSize);
+      return img.src.startsWith("blob:") && getComputedStyle(img).imageRendering === "pixelated" &&
+        style.pointerEvents === "none" && style.backgroundImage.includes("linear-gradient") &&
+        Math.abs(step*devicePixelRatio - Math.round(step*devicePixelRatio)) < .01 &&
+        step*devicePixelRatio >= 11.99 &&
+        Math.abs(step - parseFloat(img.style.width)/img.naturalWidth)<.02;
+    })), panes+" 画面最大倍率读取原尺寸、整数物理像素对齐网格");
+    if (screenshot && panes===1)
+      await win.screenshot({scale:"css",path:join(dirname(screenshot),shotPrefix+"pixels.png")});
+    await wheel(45);
+    await win.locator(".viewer-pixel-grid").first().waitFor({state:"detached"});
+    verify(await win.locator(".viewer-canvas img").evaluateAll(images =>
+      images.every(img => getComputedStyle(img).imageRendering === "auto")),
+      panes+" 画面稍微缩小就隐藏网格并恢复正常采样");
+    await win.getByRole("button",{name:"适应窗口",exact:true}).click();
+  }
+  await checkPixelGrid(cardWindow,1);
   await closePhoto(cardWindow);
   const delCard = (id) =>
     viewer.getByRole("checkbox", {
@@ -770,13 +996,21 @@ try {
     }
     await inspectPlan(round === 0 || round === 3 ? 2 : 3);
     if (round === 2) {
+      await switchFit(importGrid,true,"导入切页前");
+      const commonX = async root => root.locator(".library-view-options").evaluate(el => el.getBoundingClientRect().x);
+      const importX = await commonX(importGrid);
+      verify((await button("详细清单").boundingBox()).x < importX, "清单位于公共控件左侧");
       const originalThumb = await page
         .locator(".thumb img")
         .first()
         .elementHandle();
-      await tab("查看").click();
+      await switchWorkspace("查看");
       await button("查看 DSC00002.JPG").waitFor();
       const library = page.getByRole("region", { name: "归档照片" });
+      verify(Math.abs(await commonX(library) - importX) < 1 &&
+        await library.locator(".virtual-gallery").getAttribute("data-mode") === "fit",
+        "切换工作区后公共控件水平对齐，比例相同");
+      await switchFit(library,false,"查看沿用导入页的完整预览设置");
       verify(
         (await library.locator(".media").count()) === 2,
         "图库默认合并同名 RAW 和 JPG",
@@ -872,17 +1106,80 @@ try {
       await tool("100% 原片").click();
       await win.locator('main img[src^="blob:"]').waitFor();
       await win
-        .locator(".viewer-stage-label")
+        .locator(".viewer-source-size")
         .filter({ hasText: /ARW 内嵌预览.*96 × 160/ })
         .waitFor();
       verify(true, "无法用系统解码的模拟 ARW 回退到内嵌 JPEG，标明来源和尺寸");
       await tool("适应窗口").click();
+      const zoomReuse = async format => {
+        const img = win.locator("main img").first();
+        const element = await img.elementHandle();
+        const source = await img.getAttribute("src");
+        verify(source.startsWith("blob:") &&
+          await win.locator(".viewer-stage-label").count() === 1 &&
+          !(await win.locator(".viewer-stage-label").innerText()).includes("×"),
+          format + " 适应窗口仍保留原图，底部只有一条简洁信息");
+        await win.evaluate(() => {
+          window.__changes = [];
+          const img = document.querySelector("main img");
+          const observer = new MutationObserver(records => {
+            for (const record of records) window.__changes.push(record.attributeName);
+          });
+          observer.observe(img,{attributes:true,attributeFilter:["src"]});
+        });
+        for (let cycle=0;cycle<3;cycle++) {
+          await tool("100% 原片").click();
+          await win.locator('.viewer-original[aria-pressed="true"]').waitFor();
+          await tool("适应窗口").click();
+        }
+        for (let cycle=0;cycle<3;cycle++) {
+          const wheel = deltaY => win.locator(".viewer-canvas").evaluate((frame,deltaY) => {
+            const rect = frame.getBoundingClientRect();
+            frame.dispatchEvent(new WheelEvent("wheel",{deltaY, cancelable:true,
+              clientX:rect.left + rect.width/2,clientY:rect.top + rect.height/2}));
+          },deltaY);
+          await wheel(-400);
+          await wheel(-400);
+          await win.locator(".viewer-pixel-grid").waitFor();
+          for (let i=0;i<4 && await tool("适应窗口").count();i++) await wheel(400);
+          await tool("放大").waitFor();
+        }
+        verify(await element.evaluate((img,src) => img.isConnected && img.complete &&
+          img.getAttribute("src") === src && window.__changes.length === 0,source),
+          format + " 连续三次 1:1 与三次滚轮放到顶再缩回不换节点、不换原片地址");
+      };
+      await zoomReuse("ARW");
+      const checkSlide = async (direction, name) => {
+        await win.getByRole("img",{name,exact:true}).waitFor();
+        const slide = await win.evaluate(async () => {
+          if (matchMedia("(prefers-reduced-motion: reduce)").matches) return { reduced:true };
+          for (let i=0;i<24;i++) {
+            await new Promise(requestAnimationFrame);
+            const animations = document.getAnimations();
+            const incoming = animations.find(a=>a.animationName==="slide-in");
+            const outgoing = animations.find(a=>a.animationName==="slide-away");
+            if (!incoming || !outgoing) continue;
+            const {slide,pane} = document.documentElement.dataset;
+            const start = incoming.effect.getKeyframes()[0].transform;
+            const end = outgoing.effect.getKeyframes().at(-1).transform;
+            await incoming.finished;
+            return {slide,pane,start,end};
+          }
+          return {};
+        });
+        evidence.slides ??= [];
+        evidence.slides.push(slide);
+        verify(slide.reduced || slide.slide===direction && slide.pane==="left" &&
+          slide.start.includes(direction==="next" ? "(100%" : "(-100%") &&
+          slide.end.includes(direction==="next" ? "(-100%" : "(100%"),
+          "切图前后画面同步滑动 " + direction);
+      };
       const tagInput = win.getByLabel("标签", { exact: true });
       await tagInput.fill("临时标记");
       await tool("下一张").click();
-      await win.getByRole("img", { name: "DSC00001.JPG" }).waitFor();
+      await checkSlide("next","DSC00001.JPG");
       await tool("上一张").click();
-      await win.getByRole("img", { name: "DSC00001.ARW" }).waitFor();
+      await checkSlide("previous","DSC00001.ARW");
       await win.waitForFunction(
         () =>
           document.querySelector('[aria-label="标签"]')?.value === "临时标记",
@@ -909,6 +1206,7 @@ try {
         "二进制原尺寸 JPEG 显示",
       );
       await tool("适应窗口").click();
+      await zoomReuse("JPEG");
       await tool("亮度直方图").click();
       await win.getByLabel("预览亮度直方图").waitFor();
       await win.keyboard.press("f");
@@ -999,8 +1297,11 @@ try {
       );
       await search.fill("精选");
       await button("列表视图").click();
-      await tab("导入").click();
-      await tab("查看").click();
+      await switchWorkspace("导入");
+      await switchWorkspace("查看");
+      verify(await page.getByRole("tablist").count() === 1 &&
+        await tab("查看").evaluate(el => document.activeElement === el),
+        "连续切换工作区使用同一组页签并保留键盘焦点");
       verify(
         (await search.inputValue()) === "精选" &&
           (await button("星级筛选").innerText()).includes("4") &&
@@ -1011,12 +1312,29 @@ try {
       await search.fill("");
       await button("星级筛选").click();
       await page.getByRole("menuitemradio", { name: "全部星级" }).click();
-      await button("多选").click();
-      await button("选择 DSC00001.ARW").click();
-      await button("选择 DSC00001.JPG").click();
+      verify(await library.locator(".library-toolbar").evaluate(el=>el.offsetHeight)===importHeight && !await button("多选").count(), "两页主工具栏同高，无多选模式");
+      verify(await library.locator(".library-filterbar").evaluate(bar => {
+        const search = bar.querySelector(".library-search").getBoundingClientRect();
+        const filter = bar.querySelector(".library-filter-icon").getBoundingClientRect();
+        return filter.width > 0 && filter.right < search.left && Math.abs(search.right - bar.getBoundingClientRect().right) < 2;
+      }), "筛选保留图标，搜索靠右");
+      await pickMedia("选择 DSC00001.ARW");
+      const pickedWindow = await openPhoto("查看 DSC00001.JPG");
+      await closePhoto(pickedWindow);
+      verify(await library.locator(".is-selected").count()===1, "勾选 RAW 后点击 JPG 仍打开大图");
+      await pickMedia("取消选择 DSC00001.ARW");
+      verify(!await library.locator(".library-batch").count() && !await library.locator(".is-selected").count(), "图库取消最后一项收起批量栏");
+      await pickMedia("选择 DSC00001.ARW");
+      verify(!(await library.locator(".library-batch .library-hdr-action").count()), "单选 RAW 隐藏 HDR 操作");
+      await pickMedia("选择 DSC00001.JPG");
+      await button("删除所选").click();
+      await viewer.getByText("将把 2 个文件移入 Windows 回收站。").waitFor();
+      verify(await button("移入回收站").isEnabled(), "两张普通照片未标废片即可按所选回收");
+      await button("取消").click();
       await button("批量星级").click();
       await page.getByRole("menuitem", { name: "3 星", exact: true }).click();
       await library.getByLabel("3 星", { exact: true }).nth(1).waitFor();
+      await button("编辑标签").click();
       await page.getByLabel("批量标签", { exact: true }).fill("双格式");
       await button("应用标签").click();
       await library
@@ -1040,6 +1358,12 @@ try {
         "有标签多选时顶部只占一行",
       );
       await capture("floating");
+      await page.keyboard.press("Delete");
+      await viewer.getByText("含受保护或收藏文件，已保留 2 个文件。").waitFor();
+      verify(await button("移入回收站").isDisabled(), "图库 Delete 自动跳过收藏项");
+      await page.keyboard.press("Escape");
+      verify(await library.locator(".is-selected").count() === 2, "取消批量回收保留勾选");
+
       verify(
         await page
           .locator(".library-batch")
@@ -1048,6 +1372,30 @@ try {
       );
       const compared = await openPhoto("对比两张");
       await compared.locator(".viewer-comparison img").waitFor();
+      const panels = compared.locator(".viewer-compare-stage");
+      verify(!(await compared.locator(".viewer-info").count()) &&
+        await panels.evaluateAll(items => items.length === 2 && Math.abs(items[0].clientWidth-items[1].clientWidth) < 2) &&
+        (await panels.locator(".viewer-compare-footer").count()) === 2, "比较时左右等宽且各自带操作栏");
+      const rateSide = (index,n) => panels.nth(index).getByRole("button", { name: n+" 星", exact: true });
+      await rateSide(1,4).click();
+      verify(await rateSide(1,4).getAttribute("aria-pressed") === "true" &&
+        await rateSide(0,3).getAttribute("aria-pressed") === "true" &&
+        await panels.nth(1).evaluate(el => el.classList.contains("viewer-compare-active")), "比较右侧可独立打星并获得焦点");
+      await compared.keyboard.press("3");
+      await compared.locator(".viewer-comparison [aria-label='3 星'][aria-pressed=true]").waitFor();
+      await rateSide(0,5).click();
+      verify(await rateSide(0,5).getAttribute("aria-pressed")==="true" &&
+        await rateSide(1,3).getAttribute("aria-pressed")==="true","比较左侧可以独立修改且右侧键盘评分可恢复");
+      await rateSide(0,3).click();
+      const labels = compared.locator(".viewer-stage > .viewer-stage-label[title]");
+      await compared.waitForFunction(() => [...document.querySelectorAll(".viewer-stage > .viewer-stage-label[title]")].filter(l => l.textContent.includes("%")).length === 2);
+      const names = await labels.allTextContents();
+      await compared.getByRole("button",{name:"放大",exact:true}).click();
+      await compared.waitForFunction(before => [...document.querySelectorAll(".viewer-stage-label[title]")]
+        .every((e,i) => e.textContent !== before[i]), names);
+      await compared.getByRole("button",{name:"适应窗口",exact:true}).click();
+      verify(true,"比较两侧缩放与适应窗口联动");
+      verify(names.some(n => n.includes("DSC00001.JPG")) && names.some(n => n.includes("DSC00001.ARW")), "比较视图两侧都显示文件名和比例");
       verify(
         (await compared.locator(".viewer-stage img").count()) === 2,
         "并排查看两张选片",
@@ -1057,8 +1405,9 @@ try {
           scale: "css",
           path: join(dirname(screenshot), shotPrefix + "compare.png"),
         });
+      await checkPixelGrid(compared,2);
       await closePhoto(compared);
-      await button("多选").click();
+      await button("取消选择").click();
       await button("标记筛选").click();
       await page
         .getByRole("menuitemradio", { name: "收藏", exact: true })
@@ -1082,7 +1431,7 @@ try {
         .filter({ hasText: "刷新后保存" })
         .waitFor();
       verify(true, "独立窗口在主图库刷新后仍能保存");
-      await tab("导入").click();
+      await switchWorkspace("导入");
       verify(
         await originalThumb.evaluate((img) => img.isConnected && img.complete),
         "切换查看页后保留导入页缩略图",
@@ -1304,7 +1653,8 @@ try {
   await button("设置").click();
   await language("en");
   await page.keyboard.press("Escape");
-  await button("View record").click();
+  await button("Import history").click();
+  await page.locator(".history-row summary").first().click();
   await page.locator(".history-row[open]").waitFor();
   await assertTranslated(page.getByRole("dialog"), "导入历史");
   await capture("history-en");
@@ -1321,12 +1671,12 @@ try {
   await button("Settings").click();
   await language("zh-CN");
   await page.keyboard.press("Escape");
-  await button("查看记录").click();
-  verify(
-    (await page.locator(".history-row[open]").getAttribute("data-run")) === key,
-    "图库返回精确定位并展开原始记录",
-  );
-  await page.keyboard.press("Escape");
+  for (const section of await page.locator(".library-section-toggle").all()) {
+    await section.click();
+    verify(await section.getAttribute("aria-expanded") === "false", "左栏可折叠");
+    await section.click();
+  }
+  verify(!await button("查看记录").count() && await button("导入历史").isVisible(), "批次不重复显示历史入口");
   await sortBy("导入批次排序", "时间升序");
   verify(
     (await batchButtons.first().getAttribute("aria-pressed")) === "true",
@@ -1368,6 +1718,181 @@ try {
   );
   const scroll = archive.locator(".gallery-content");
   await scroll.locator(".thumb img").first().waitFor();
+  const gridRange = archive.locator("input[type=range]");
+  const reduced = await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const observeMotion = async (id, label) => {
+    const sample = await scroll.evaluate(async (el, id) => {
+      const animations = () => el.getAnimations({subtree:true}).filter(a => a.id === id);
+      let list = animations();
+      const entrance = id === "folder-enter";
+      if (entrance && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const deadline = performance.now() + 1500;
+        while (list.length < 5 && performance.now() < deadline) {
+          await new Promise(requestAnimationFrame);
+          list = animations();
+        }
+      }
+      if (!list.length) return null;
+      const animation = list[0];
+      await animation.ready;
+      const frames = new Set();
+      const target = animation.effect.target;
+      let previous = 1.045;
+      let centered = true;
+      let inward = true;
+      const photosReady = !entrance || list.every(a => {
+        const img = a.effect.target.querySelector(".thumb img");
+        return img?.complete && img.naturalWidth > 0;
+      });
+      while (animation.playState === "running" && frames.size < 90) {
+        const transform = getComputedStyle(target).transform;
+        frames.add(transform);
+        if (entrance) {
+          const m = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+          centered &&= m.e === 0 && m.f === 0 && m.b === 0 && m.c === 0 && m.a === m.d;
+          inward &&= m.a <= previous + 0.00001 && m.a >= 1;
+          previous = m.a;
+        }
+        await new Promise(requestAnimationFrame);
+      }
+      const delays = list.map(a=>a.effect.getTiming().delay);
+      const keyframes = animation.effect.getKeyframes();
+      const depth = entrance ? {
+        centered, inward, photosReady,
+        from:keyframes[0].transform, to:keyframes.at(-1).transform,
+        opacity:keyframes.map(k=>Number(k.opacity)),
+      } : undefined;
+      return { nodes:list.length, frames:frames.size, delays, duration:animation.effect.getTiming().duration, depth };
+    },id);
+    evidence.movement ??= {};
+    evidence.movement[label] = sample;
+    verify(reduced ? !sample : sample?.frames > 1, label + "有连续中间帧或遵循减少动画");
+  };
+  await folderRows.nth(1).click();
+  await observeMotion("folder-enter","文件夹逐张内收");
+  const allFiles = page.locator(".library .sidebar").getByRole("button",{name:/全部文件/});
+  await allFiles.click();
+  await observeMotion("folder-enter","全部文件逐张内收");
+  await folderRows.nth(1).click();
+  await observeMotion("folder-enter","缓存命中时逐张内收");
+  for (const label of ["文件夹逐张内收","全部文件逐张内收","缓存命中时逐张内收"]) {
+    const wave = evidence.movement[label];
+    verify(reduced || (wave.duration === 340 && wave.nodes < 100 &&
+      Math.min(...wave.delays) >= 0 && Math.max(...wave.delays) <= 300),
+      label + " 340ms 缓出，仅在可见区错峰至多 300ms");
+    verify(reduced || (wave.depth.centered && wave.depth.inward && wave.depth.photosReady &&
+      wave.depth.from === "scale(1.045)" && wave.depth.to === "scale(1)" &&
+      wave.depth.opacity.join() === "0,1"), label + " 图片就绪后从中心等比内收并淡入，无位移或回弹");
+    if (label === "缓存命中时逐张内收") {
+      verify(reduced || (new Set(wave.delays.slice(0,5)).size === 5 &&
+        Math.max(...wave.delays) >= 180), "已缓存照片首行五个起点，保留错峰");
+    }
+  }
+  await allFiles.click();
+  if (screenshot && !reduced) {
+    await delay(180);
+    await capture("stagger");
+  }
+  await delay(810);
+  await gridRange.press("ArrowLeft");
+  await observeMotion("grid-reflow","滑条平滑重排");
+  await button("列表视图").click();
+  await observeMotion("grid-reflow","网格转列表");
+  await button("网格视图").click();
+  await observeMotion("grid-reflow","列表转网格");
+  await scroll.evaluate(el => { el.scrollTop = el.scrollHeight * .57; });
+  await delay(150);
+  const identity = await scroll.evaluate(el => {
+    const {top,bottom} = el.getBoundingClientRect();
+    return [...el.querySelectorAll(".media-open")].find(b => {
+      const r = b.getBoundingClientRect();
+      return r.top > top + 40 && r.bottom < bottom;
+    }).getAttribute("aria-label");
+  });
+  for (const key of ["Home","End","Home","ArrowRight","ArrowRight"]) await gridRange.press(key);
+  await delay(260);
+  verify(await scroll.evaluate((el, label) => {
+    const {top,bottom} = el.getBoundingClientRect();
+    return !el.classList.contains("reflowing") &&
+      [...el.querySelectorAll(".media-open")].some(b => {
+        const r = b.getBoundingClientRect();
+        return b.getAttribute("aria-label") === label && r.bottom > top && r.top < bottom;
+      });
+  },identity), "深滚动连续调节列数后原照片仍在可见区");
+  await scroll.evaluate(el => { el.scrollTop = 0; });
+  await delay(120);
+  const columnsAt = async key => {
+    await gridRange.press(key);
+    await page.waitForTimeout(90);
+    return scroll.locator(".virtual-media-grid").first().evaluate(grid => {
+      const cells = [...grid.children].map(item => item.getBoundingClientRect());
+      const first = cells.filter(rect => rect.top === cells[0].top);
+      return Math.abs(first.at(-1).right - grid.getBoundingClientRect().right) < 1 ? first.length : -1;
+    });
+  };
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await gridRange.press("End");
+  verify(await scroll.evaluate(el =>
+    !el.getAnimations({subtree:true}).some(a => a.id === "grid-reflow" || a.id === "grid-enter")),
+    "系统开启减少动效时直接更新网格");
+  await page.emulateMedia({ reducedMotion: null });
+  const small = await columnsAt("Home"), large = await columnsAt("End");
+  verify(small === 9 && large === 3,"图库缩放改变整行列数且首行右边缘铺满");
+  await verifyWidths(archive,"图库",3);
+  await gridRange.press("ArrowLeft");
+  await gridRange.press("ArrowLeft");
+  await scroll.evaluate(el => { el.scrollTop = 1300; });
+  await delay(250);
+  await switchFit(archive,true,"图库完整预览");
+  const motion = await archive.evaluate(async el => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return { reduced: true };
+    const choose = async (label) => {
+      el.querySelector('[aria-label="缩略图比例"]').click();
+      await frame();
+      const item = [...document.querySelectorAll('[role="menuitemradio"]')].find(b => b.textContent === label);
+      item.click();
+      await frame();
+    };
+    const img = el.querySelector(".thumb img");
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await choose("方格填充");
+    const animation = img.getAnimations().find(a => a.id === "grid-fit");
+    if (!animation) return { animated: false };
+    await animation.ready;
+    const samples = [];
+    while (animation.playState === "running" && samples.length < 80) {
+      samples.push(Number(getComputedStyle(img).scale));
+      await frame();
+    }
+    await choose("完整预览");
+    await Promise.all(img.getAnimations().map(a => a.finished));
+    return { animated: samples.some(scale => scale > 1 && scale < 1.66),
+      frames: samples.length, final: getComputedStyle(img).objectFit };
+  });
+  evidence.motion = motion;
+  verify(motion.reduced || (motion.animated && motion.final === "contain"),
+    "预览切换具有中间缩放帧，尊重系统减少动画设置");
+  await capture("grid-fit");
+  verify(await scroll.evaluate(el => {
+    const images = [...el.querySelectorAll(".thumb img")].filter(img => img.naturalWidth);
+    return images.some(img => img.naturalWidth > img.naturalHeight) &&
+      images.some(img => img.naturalWidth < img.naturalHeight) &&
+      images.every(img => getComputedStyle(img).objectFit === "contain");
+  }), "3000 张混排图库，横竖照片均完整显示");
+  await switchFit(archive,false,"图库方格填充");
+  await scroll.evaluate(el => { el.scrollTop = 0; });
+  await delay(200);
+  await framing(archive, "横幅 3:2");
+  await delay(240);
+  await scroll.locator(".media").first().hover();
+  await page.waitForTimeout(260);
+  await capture("grid");
+  const gridGaps = await scroll.locator(".virtual-media-grid").first().evaluate(grid => {
+    const boxes = [...grid.children].map(el => el.getBoundingClientRect());
+    const next = boxes.find(el => el.top > boxes[0].bottom);
+    return [boxes[1].left - boxes[0].right, next.top - boxes[0].bottom];
+  });
+  verify(gridGaps.every(gap => Math.abs(gap - 4) < .1), "真实布局测量网格横纵间距均为 4px");
   for (const view of ["网格视图", "列表视图"]) {
     await archive.getByRole("button", { name: view }).click();
     const sample = await scroll.evaluate(async (el) => {
@@ -1419,8 +1944,8 @@ try {
     );
   }
   const atEnd = await scroll.evaluate((e) => e.scrollTop);
-  await tab("导入").click();
-  await tab("查看").click();
+  await switchWorkspace("导入");
+  await switchWorkspace("查看");
   await page.waitForFunction(
     (top) =>
       Math.abs(
@@ -1432,7 +1957,7 @@ try {
   verify(atEnd > 10000, "3000 项滚动位置在切页后恢复");
   await chooseProfile("离线验收");
   await button("查看 DSC00002.JPG").waitFor();
-  await tab("导入").click();
+  await switchWorkspace("导入");
   for (const [folder, name] of [
     ["PRIVATE/M4ROOT/CLIP", "C1001.MP4"],
     ["PRIVATE/AVCHD/BDMV/STREAM", "00002.MTS"],
@@ -1441,7 +1966,17 @@ try {
   ]) {
     const dir = join(work, "Card-A", folder);
     mkdirSync(dir, { recursive: true });
-    if (name === "C1001.MP4" || name === "MAH90004.MP4")
+    if (name === "C1001.MP4") {
+      // Keep the camera clip intact but move the terminal moov box beyond two
+      // transport chunks. An implementation serving just the first chunk fails.
+      const clip = readFileSync(resolve("tests/fixtures/sunset.mp4"));
+      const moov = clip.indexOf("moov") - 4;
+      const free = Buffer.alloc(9 * 1024 * 1024);
+      free.writeUInt32BE(free.length);
+      free.write("free", 4);
+      verify(moov > 0 && clip.indexOf("mdat") < moov, "视频样本末尾索引可用于跨块测试");
+      writeFileSync(join(dir,name), Buffer.concat([clip.subarray(0,moov), free, clip.subarray(moov)]));
+    } else if (name === "MAH90004.MP4")
       copyFileSync(resolve("tests/fixtures/sunset.mp4"), join(dir, name));
     else writeFileSync(join(dir, name), "video-fixture-" + name);
   }
@@ -1485,6 +2020,34 @@ try {
       scale: "css",
       path: join(dirname(screenshot), shotPrefix + "card-video.png"),
     });
+  const checkPlayer = async (target, label) => {
+    await target.click({button:"right"});
+    await page.getByRole("menuitem",{name:"用其他程序打开…",exact:true}).waitFor();
+    verify(await page.getByRole("menuitem",{name:"用默认程序打开",exact:true}).isVisible(),label+" 视频可选默认程序或 Windows 打开方式");
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu",{name:"文件操作"}).waitFor({state:"hidden"});
+    await target.click();
+    const media = page.locator(".video-player-dialog video");
+    await media.waitFor();
+    await page.waitForFunction(() => document.querySelector(".video-player-dialog video")?.videoWidth > 0);
+    const ok = await media.evaluate(async video => {
+      video.pause();
+      const done = new Promise(resolve => video.addEventListener("seeked", resolve, {once:true}));
+      video.currentTime = video.duration * 0.45;
+      await Promise.race([done, new Promise(resolve => setTimeout(resolve, 3000))]);
+      const stage = video.parentElement.getBoundingClientRect();
+      const rect = video.getBoundingClientRect();
+      return video.controls && video.currentTime > 0 && !video.seeking && !video.error &&
+        rect.bottom <= stage.bottom + 1 && rect.top >= stage.top - 1;
+    });
+    verify(ok, label+"内置视频解码与跳转");
+    await media.hover();
+    await page.waitForTimeout(240);
+    await capture("player-"+label);
+    await page.keyboard.press("Escape");
+    await media.waitFor({state:"hidden"});
+  };
+  await checkPlayer(page.locator(".import-media").filter({hasText:"C1001"}).locator(".media-open"), "import");
   await importButton.click();
   await viewer.getByText(/视频 · 写入 4 个/).waitFor();
   verify(
@@ -1509,6 +2072,11 @@ try {
     (await button("播放 00002.MTS").locator(".thumb svg").count()) === 1,
     "无法解码的样本沿用视频图标",
   );
+  await checkPlayer(button("播放 C1001.MP4"), "library");
+  await button("播放 00002.MTS").click();
+  await page.locator(".video-player-dialog [role=alert]").waitFor();
+  verify(await button("使用系统播放器打开").isVisible(),"不支持的视频可手动选择系统播放器");
+  await page.keyboard.press("Escape");
   await archive.locator(".media").nth(3).waitFor();
   verify(
     (await archive.locator(".media").count()) === 4,
@@ -1582,10 +2150,12 @@ try {
     renameSync(clip, clip + ".moved");
     try {
       await button("刷新图库").click();
-      await page.getByText("1 个文件未找到", { exact: true }).waitFor();
+      await button("播放 C1001.MP4").waitFor({state:"detached"});
+      await button("播放 MAH90004.MP4").waitFor();
+      verify(!await page.getByText(/个文件未找到|原位置找不到本批文件/).count() && !await button("查看记录").count(), "移走文件后图库静默更新");
       verify(
         !(await button("播放 C1001.MP4").count()),
-        "批次显示缺失数，不混入别批影像",
+        "批次只展示现有文件，不混入别批影像",
       );
     } finally {
       renameSync(clip + ".moved", clip);
@@ -1612,7 +2182,7 @@ try {
   writeFileSync(settingsFile, JSON.stringify(trial));
   try {
     await page.reload();
-    await tab("查看").click();
+    await switchWorkspace("查看");
     await button("查看 PAIR.JPG").waitFor();
     verify(
       (await page
@@ -1623,15 +2193,14 @@ try {
           .getAttribute("aria-expanded")) === "true",
       "多个年代仅最新年份默认展开",
     );
-    await button("多选").click();
-    await button("选择 PAIR").click();
+    await pickMedia("选择 PAIR");
     const mark = async (name) => {
       await button("批量标记").click();
       await page.getByRole("menuitem", { name, exact: true }).click();
       await archive.getByLabel(name, { exact: true }).first().waitFor();
     };
     await mark("收藏");
-    await button("多选").click();
+    await button("取消选择").click();
     const flagFilter = async (name) => {
       await button("标记筛选").click();
       await page.getByRole("menuitemradio", { name, exact: true }).click();
@@ -1657,6 +2226,9 @@ try {
       "预估不创建导出文件夹",
     );
     const estimates = [];
+    await viewer.evaluate(async dialog => {
+      await Promise.all(dialog.getAnimations().map(animation => animation.finished));
+    });
     const track = await slide.boundingBox();
     for (const stop of [70, 80, 85, 92]) {
       await page.mouse.click(
@@ -1695,7 +2267,8 @@ try {
     const expectedSize = await estimatedBytes();
     await capture("export");
     await button("开始导出").click();
-    await viewer.getByText("已导出 1 张照片。").waitFor();
+    await page.locator(".app-toast").getByText("已导出 1 张照片。").waitFor();
+    verify(!await viewer.count(), "导出成功自动关闭并显示提示");
     const out = join(shoot, "Export", "PAIR.jpg");
     const exported = readFileSync(out);
     verify(
@@ -1705,13 +2278,19 @@ try {
         (await button("打开文件夹").isEnabled()),
       "收藏 RAW+JPG 导出一张，保留 EXIF，小图实测与预估字节一致",
     );
-    await button("完成").click();
+    await page.locator(".app-toast button[aria-label=关闭提示]").click();
     await button("导出小图").click();
+    await viewer.evaluate(async dialog => {
+      await Promise.all(dialog.getAnimations().map(animation => animation.finished));
+    });
+    await viewer.getByRole("button", { name: "1920 像素" }).click();
     await viewer.getByRole("switch").click();
+    verify(await checked(viewer.getByRole("switch")), "导出对比使用相同尺寸并已开启清除 EXIF");
     const strippedSize = await estimatedBytes();
     verify(strippedSize < expectedSize, "清除 EXIF 后预估相应减小");
     await button("开始导出").click();
-    await viewer.getByText("已导出 1 张照片。").waitFor();
+    await page.locator(".app-toast").getByText("已导出 1 张照片。").waitFor();
+    verify(!await viewer.count(), "导出成功自动关闭并显示提示");
     const stripped = readFileSync(join(shoot, "Export", "PAIR (2).jpg"));
     verify(
       stripped.length === strippedSize &&
@@ -1719,12 +2298,16 @@ try {
         readFileSync(out).equals(exported),
       "手动清除 EXIF，不覆盖旧图",
     );
-    await button("完成").click();
+    await page.locator(".app-toast button[aria-label=关闭提示]").click();
     await flagFilter("全部标记");
-    await button("多选").click();
-    await button("选择 PAIR").click();
+    await pickMedia("选择 PAIR");
     await mark("废片");
-    await button("多选").click();
+    await button("查看 PAIR.JPG").click({button: "right"});
+    await page.getByRole("menuitem", {name:"删除所选…"}).click();
+    await viewer.getByText("将把 2 个文件移入 Windows 回收站。").waitFor();
+    verify(await viewer.getByText("已合并的 RAW+JPG 会成对移入回收站。").isVisible(), "右键所选合并照片回收前核对实际文件数");
+    await button("取消").click();
+    await button("取消选择").click();
     await flagFilter("废片");
     await button("清理废片").click();
     await viewer.getByText("将把 2 个文件移入 Windows 回收站。").waitFor();
@@ -1751,6 +2334,11 @@ try {
     await archive
       .getByLabel("已保护", { exact: true })
       .waitFor({ state: "hidden" });
+    await pickMedia("选择 PAIR");
+    await button("批量标记").click();
+    await page.getByRole("menuitem", { name:"未标记", exact:true }).click();
+    await archive.locator(".library-batch").waitFor({state:"hidden"});
+    verify(!await archive.evaluate(el => el.classList.contains("is-selecting")), "移出当前筛选后自动清空不可见勾选");
   } finally {
     writeFileSync(settingsFile, originalSettings);
   }
@@ -1758,7 +2346,7 @@ try {
   const sample = join(work, "Card-A", "DCIM", "100MSDCF", "RIGHT999.JPG");
   writeFileSync(sample, originalBytes);
   await page.reload();
-  await tab("导入").click();
+  await switchWorkspace("导入");
   await button("查看 RIGHT999").click({ button: "right" });
   await page.getByRole("menuitem", { name: "删除照片…" }).click();
   await sourceDialog.getByText(/RIGHT999.JPG/).waitFor();
@@ -1776,13 +2364,58 @@ try {
     "临时来源删除后可从恢复文件夹找回，逐字节一致",
   );
   await page.getByText("已删除，可在设置中打开恢复文件夹。").waitFor();
+  await page.locator(".app-toast").getByRole("button", {name:"撤销"}).click();
+  await page.locator(".app-toast").getByText("已恢复 1 个文件").waitFor();
+  await button("查看 RIGHT999").waitFor();
+  verify(readFileSync(sample).equals(originalBytes), "单张删除撤销后原路径内容及缩略图恢复");
+  renameSync(sample, join(work, "single-undo-result.JPG"));
   await button("设置").click();
   verify(await button("打开恢复文件夹").isVisible(), "设置页可回到恢复文件夹");
   await page.keyboard.press("Escape");
+  const tempPair = ["BATCH001.JPG", "BATCH002.JPG"].map(name => join(work,"Card-A","DCIM","100MSDCF",name));
+  const contents = tempPair.map((_, i) => Buffer.concat([originalBytes, Buffer.from("remove only fixture " + i)]));
+  tempPair.forEach((path,i) => writeFileSync(path,contents[i]));
+  await page.reload();
+  await switchWorkspace("导入");
+  for (const name of ["BATCH001","BATCH002"]) await pickMedia("选择 " + name);
+  await button("删除所选").click();
+  await button("确认删除 2 个文件").click();
+  await batchSource.waitFor({state:"hidden"});
+  await button("查看 BATCH002").waitFor({state:"hidden"});
+  verify(tempPair.every((path, i) => !existsSync(path) && readdirSync(recovery).some(dir => {
+    const saved = join(recovery, dir, "BATCH00" + (i+1) + ".JPG");
+    return existsSync(saved) && readFileSync(saved).equals(contents[i]);
+  })), "临时来源两张照片删除并逐字节读回恢复文件");
+  verify(!await page.locator(".import-batch").count() &&
+    readFileSync(join(work,"Card-B/DCIM/100MSDCF/DSC00001.JPG")).equals(originalBytes),
+    "批量删除后收起浮条，未选备份卡内容未变");
+  const undoButton = page.locator(".app-toast").getByRole("button", {name:"撤销"});
+  await undoButton.click();
+  await page.locator(".app-toast").getByText("已恢复 2 个文件").waitFor();
+  await button("查看 BATCH002").waitFor();
+  verify(tempPair.every((path,i) => readFileSync(path).equals(contents[i])), "两张一起撤销，原路径逐字节一致");
+  for (const name of ["BATCH001","BATCH002"]) await pickMedia("选择 " + name);
+  await button("删除所选").click();
+  await button("确认删除 2 个文件").click();
+  await undoButton.waitFor();
+  const replacement = Buffer.from("new file created while undo was offered");
+  writeFileSync(tempPair[0],replacement,{flag:"wx"});
+  await undoButton.click();
+  await page.locator(".app-toast").getByText(/未覆盖/).waitFor();
+  verify(readFileSync(tempPair[0]).equals(replacement) && readFileSync(tempPair[1]).equals(contents[1]),
+    "撤销不覆盖同名新文件，其余文件正常恢复");
+  tempPair.forEach((path,i) => renameSync(path,join(work,"undo-"+i+".JPG")));
   if (errors.length) throw Error(errors.join("\n"));
   evidence.success = true;
 } catch (e) {
   evidence.failure = String(e);
+  if (page && !page.isClosed()) await page.screenshot({path:resolve(".build/failure110.png")}).catch(()=>{});
+  console.error(e.stack);
+  if (browser) {
+    for (const other of browser.contexts()[0].pages()) {
+      if (other !== page && !other.isClosed()) await other.keyboard.press("Escape").catch(() => {});
+    }
+  }
   if (page)
     console.error(
       (

@@ -42,7 +42,7 @@ export function ActionBar({ ui }: { ui: Workspace }) {
   const { fresh, bytes } = ui.stats;
   const counts = { n: fresh, size: size(bytes) };
   const actionLabel =
-    fresh > 0
+    ui.restrictedImport && !ui.included.length ? t("请选择照片或视频") : fresh > 0
       ? t(
           cleaning
             ? "导入并清理 {n} 个文件 ({size})"
@@ -56,14 +56,14 @@ export function ActionBar({ ui }: { ui: Workspace }) {
           : t("导入");
   return (
     <footer
-      className={`actionbar flex shrink-0 items-center gap-4 px-4 ${ui.deleteOn ? "caution" : ""}`}
+      className={`actionbar flex shrink-0 items-center gap-2 px-3 min-[900px]:gap-4 min-[900px]:px-4 ${ui.deleteOn ? "caution" : ""}`}
     >
       {ui.running ? (
         <>
           <div className="flex min-w-0 max-w-[46%] items-center gap-2 text-xs">
             <LoaderCircle size={14} className="spin shrink-0" />
             <strong className="shrink-0 font-medium">
-              {t(phases[p?.phase || ""] || "准备导入")}
+              {ui.preparing ? t("正在查找可生成的照片") : t(phases[p?.phase || ""] || "准备导入")}
             </strong>
             <span className="muted truncate" title={p?.path}>
               {baseName(p?.path || "")}
@@ -83,7 +83,7 @@ export function ActionBar({ ui }: { ui: Workspace }) {
             <i style={{ width: percent + "%" }} />
           </div>
           <span className="w-9 text-right text-xs">{percent}%</span>
-          <button className="button subtle" onClick={ui.cancel}>
+          <button className="button subtle" disabled={ui.preparing} onClick={ui.cancel}>
             {t("取消")}
           </button>
         </>
@@ -106,6 +106,10 @@ export function ActionBar({ ui }: { ui: Workspace }) {
               </span>
             )}
           </div>
+          {ui.hdrPrefs.auto && !ui.deleteOn && (
+            <button className="muted text-xs whitespace-nowrap" onClick={() => ui.openSettings("general")}
+              title={t("导入后自动生成 Ultra HDR")}>Auto HDR</button>
+          )}
           <div className="flex shrink-0 items-center gap-2">
             <Toggle
               checked={ui.deleteOn}

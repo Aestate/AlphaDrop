@@ -1,13 +1,16 @@
+import { GallerySelectAll } from "./Controls";
+import VideoPlayer from "./VideoPlayer";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Film,
   Folder,
   FolderOpen,
   Heart,
-  History,
   Clock3,
   Image as ImageIcon,
   LoaderCircle,
@@ -23,6 +26,7 @@ import {
   LibraryBatch,
   LibraryControls,
   LibraryViewOptions,
+  CleanUpButton,
   type BatchChange,
   type LibraryFilters,
 } from "./LibraryControls";
@@ -38,7 +42,7 @@ import {
 import { isViewable, runKey } from "../history";
 import { PhotoMenu, type MenuTarget } from "./PhotoMenu";
 import { Thumb } from "./Thumb";
-import { VirtualGallery } from "./VirtualGallery";
+import { VirtualGallery, type GridColumns } from "./VirtualGallery";
 import { Viewer } from "./Viewer";
 import type { Edits, PhotoUpdate } from "./ViewerEdits";
 import "./Library.css";
@@ -175,7 +179,7 @@ function makeEntries(
   );
 }
 
-export function Library({ ui }: { ui: Workspace }) {
+export function Library({ ui, grid }: { ui: Workspace; grid: GridColumns }) {
   const language = locale();
   const order = useMemo(
     () => new Intl.Collator(language, { numeric: true }),
@@ -186,6 +190,8 @@ export function Library({ ui }: { ui: Workspace }) {
   const [folderSort, setFolderSort] = useSort("folders");
   const [batchSort, setBatchSort] = useSort("batches");
   const [more, setMore] = useState(false);
+  const [batchesOpen, setBatchesOpen] = useState(true);
+  const [foldersOpen, setFoldersOpen] = useState(true);
   const orderedBatches = useMemo(() => {
     const list = [...ui.batches];
     if (batchSort === "asc") list.reverse();
@@ -198,10 +204,11 @@ export function Library({ ui }: { ui: Workspace }) {
   const [retry, setRetry] = useState(0);
   const [filters, setFilters] = useState(emptyFilters);
   const [view, setView] = useState<"grid" | "list">("grid");
-  const [thumbnailWidth, setThumbnailWidth] = useState(170);
   const [merge, setMerge] = useState(true);
-  const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  const selecting = selected.length > 0;
+  const anchor = useRef<string>("");
+  const [video, setVideo] = useState<LibraryFile>();
   const [opened, setOpened] = useState<ViewerSelection>();
   const [menu, setMenu] = useState<MenuTarget>();
   const [recycleRequest, setRecycleRequest] = useState<RecycleRequest>();
@@ -220,11 +227,40 @@ export function Library({ ui }: { ui: Workspace }) {
   const sidebarScroll = useRef({ source, top: 0 });
   const data = catalog.source === source ? catalog.data : blank;
   const combineSplit = merge && profile.split;
+  const completedHdr = ui.hdrQueue.status.jobs.filter(job => job.state === "done").length;
+  const queueBusy = ui.hdrQueue.status.jobs.some(job => job.state === "waiting" || job.state === "running");
+  const lastHdrCount = useRef(completedHdr);
+  useEffect(() => {
+    if (queueBusy || video || selecting || batchBusy || menu || exportRequest || recycleRequest || ui.modal) return;
+    if (lastHdrCount.current !== completedHdr) {
+      lastHdrCount.current = completedHdr;
+      // Refresh once at batch completion, never interrupt a selection or an export.
+      if (data.token) setRetry(value => value + 1);
+    }
+  }, [completedHdr, queueBusy, video, selecting, batchBusy, menu, exportRequest, recycleRequest, ui.modal, data.token]);
   const operationError =
     failure.source === source && failure.message
       ? errorText(failure.message)
       : "";
   const { folder, query, minRating, format, tag, flag, batch } = filters;
+  // Probe all JPEGs only on an explicit HDR filter. Normal scrolling checks
+  // the visible thumbnails and reuses the backend file-stamp cache.
+  const [hdrIndex, setHdrIndex] = useState<{ token: string; ids: Set<number> }>();
+  const indexingHdr = format === "hdr" && !!data.token && hdrIndex?.token !== data.token;
+  useEffect(() => {
+    if (!indexingHdr) return;
+    let live = true;
+    const token = data.token;
+    void call<number[]>("hdr_index", {token}).then((ids) => {
+      if (live) setHdrIndex({ token, ids: new Set(ids) });
+    }, (message) => {
+      if (live) {
+        setFailure({source, message});
+        setHdrIndex({ token, ids: new Set() });
+      }
+    });
+    return () => { live = false; };
+  }, [indexingHdr, data.token, source]);
 
   useLayoutEffect(() => {
     if (sidebarScroll.current.source !== source)
@@ -257,6 +293,7 @@ export function Library({ ui }: { ui: Workspace }) {
     setError(null);
     setFailure({ source, message: "" });
     setOpened(undefined);
+    setVideo(undefined);
     setMenu(undefined);
     setSelected([]);
     call<LibraryData>("library", {
@@ -282,8 +319,8 @@ export function Library({ ui }: { ui: Workspace }) {
       batch: target && target.id === profile.id ? runKey(target.run) : "",
     });
     setSelected([]);
-    setSelecting(false);
     setOpened(undefined);
+    setVideo(undefined);
     setMenu(undefined);
     setMore(false);
     if (sidebar.current) sidebar.current.scrollTop = 0;
@@ -357,12 +394,6 @@ export function Library({ ui }: { ui: Workspace }) {
       ),
     [selectedBatch],
   );
-  const missing = useMemo(() => {
-    if (!selectedBatch || !data.token || error || loading) return 0;
-    let n = batchPaths.size;
-    for (const file of data.files) if (batchPaths.has(pathKey(file.path))) n--;
-    return n;
-  }, [selectedBatch, batchPaths, data, error, loading]);
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const matchesMetadata = (file: LibraryFile) =>
@@ -376,7 +407,7 @@ export function Library({ ui }: { ui: Workspace }) {
       if (
         (folder !== null && path !== folder) ||
         (batch && !batchPaths.has(pathKey(file.path))) ||
-        (format !== "all" && format !== formatOf(file))
+        (format === "hdr" ? indexingHdr || !hdrIndex?.ids.has(file.id) : format !== "all" && format !== formatOf(file))
       )
         continue;
       const items = grouped.get(path);
@@ -407,6 +438,8 @@ export function Library({ ui }: { ui: Workspace }) {
       });
   }, [
     data.files,
+    indexingHdr,
+    hdrIndex,
     combineSplit,
     folder,
     query,
@@ -436,6 +469,10 @@ export function Library({ ui }: { ui: Workspace }) {
     () => visible.filter((entry) => selectedKeys.has(entry.key)),
     [visible, selectedKeys],
   );
+  // Editing a flag or rating can remove a tile from the active filter.
+  useEffect(() => {
+    if (selected.length !== selectedEntries.length) setSelected(selectedEntries.map(entry => entry.key));
+  }, [selected.length, selectedEntries]);
   const editableFiles = useMemo(
     () =>
       selectedEntries.flatMap(({ files }) =>
@@ -449,6 +486,21 @@ export function Library({ ui }: { ui: Workspace }) {
   const canRunFileAction = !!data.token && !loading && !batchBusy;
   const hasRejected = (entries: LibraryEntry[]) =>
     entries.some(({ files }) => files.some(rejected));
+  // Also recognize a pair when the two formats are shown as separate tiles.
+  function hasPair(entries: LibraryEntry[]) {
+    const formats = new Map<string, string>();
+    for (const {files} of entries) {
+      for (const file of files) {
+        const kind = formatOf(file);
+        if (kind !== "raw" && kind !== "jpg") continue;
+        const key = pathKey(displayFolder(file, profile.split) + "/" + stem(file.name));
+        const other = formats.get(key);
+        if (other && other !== kind) return true;
+        formats.set(key, kind);
+      }
+    }
+    return false;
+  }
   const filtered =
     folder !== null ||
     query.trim() ||
@@ -465,9 +517,40 @@ export function Library({ ui }: { ui: Workspace }) {
     setFailure({ source, message: "" });
   }
 
-  function toggleEntry(key: string) {
+  useEffect(() => {
+    if (!selected.length) anchor.current = "";
+  }, [selected]);
+  useEffect(() => {
+    if (ui.tab !== "library" || ui.modal || loading || batchBusy || menu || video || opened ||
+        recycleRequest || exportRequest || ui.preparing) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target as Element)?.closest("input,textarea,[role=dialog],[role=menu],[contenteditable=true]")) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && visible.length) {
+        event.preventDefault();
+        setSelected(visible.map(entry => entry.key));
+      } else if (event.key === "Delete" && selecting && !event.repeat &&
+          !event.shiftKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        cleanUp(selectedEntries, true);
+      } else if (event.key === "Escape" && selecting) {
+        setSelected([]);
+      }
+    };
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  }, [ui.tab, ui.modal, ui.preparing, loading, batchBusy, menu, video, opened, recycleRequest, exportRequest, visible, selecting, selectedEntries, data.token]);
+  function toggleEntry(key: string, extend: boolean) {
     if (loading || batchBusy) return;
-    setSelecting(true);
+    if (extend && anchor.current) {
+      const from = visible.findIndex(entry => entry.key === anchor.current);
+      const to = visible.findIndex(entry => entry.key === key);
+      if (from >= 0 && to >= 0) {
+        const extra = visible.slice(Math.min(from, to), Math.max(from, to) + 1);
+        setSelected(current => [...new Set([...current, ...extra.map(entry => entry.key)])]);
+        return;
+      }
+    }
+    anchor.current = key;
     setSelected((current) =>
       current.includes(key)
         ? current.filter((item) => item !== key)
@@ -479,9 +562,7 @@ export function Library({ ui }: { ui: Workspace }) {
     if (loading || !data.token) return;
     setFailure({ source, message: "" });
     if (file.video) {
-      void call("play_video", { token: data.token, group: file.id }).catch(
-        (reason: unknown) => setFailure({ source, message: reason }),
-      );
+      setVideo(file);
       return;
     }
     const index = photos.findIndex((photo) => photo.id === file.id);
@@ -524,14 +605,15 @@ export function Library({ ui }: { ui: Workspace }) {
     }
   }
 
-  function cleanUp(entries: LibraryEntry[]) {
+  function cleanUp(entries: LibraryEntry[], selected = false) {
     if (!canRunFileAction) return;
     const targets = entries
-      .filter(({ files }) => files.some(rejected))
+      .filter(({ files }) => selected || files.some(rejected))
       .map(({ files }) => [...new Set(files.map(({ id }) => id))]);
     const groups = [...new Set(targets.flat())];
     if (!groups.length) return;
     setRecycleRequest({
+      selected,
       token: data.token,
       groups,
       mergedGroups: targets.filter((ids) => ids.length > 1),
@@ -552,6 +634,14 @@ export function Library({ ui }: { ui: Workspace }) {
       groups: [...new Set(files.map(({ id }) => id))],
       defaultDirectory: suggestedExportDirectory(firstSupported, profile.split),
     });
+  }
+
+  function createHdr(entries: LibraryEntry[]) {
+    if (!canRunFileAction) return;
+    const ids = [...new Set(entries.flatMap(({ files }) => files
+      .filter((file) => !file.video)
+      .map(({ id }) => id)))];
+    ui.openLibraryHdr(data.token, profile.id, ids);
   }
 
   function openMenu(event: MouseEvent<HTMLDivElement>, entry: LibraryEntry) {
@@ -613,7 +703,10 @@ export function Library({ ui }: { ui: Workspace }) {
           {orderedBatches.length > 0 && (
             <section aria-label={t("导入批次")} className="mt-4">
               <div className="section-label flex items-center justify-between mb-1">
-                <span>{t("导入批次 · {n}", { n: orderedBatches.length })}</span>
+                <button className="library-section-toggle" type="button" aria-expanded={batchesOpen} onClick={() => setBatchesOpen(!batchesOpen)}>
+                  {batchesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  {t("导入批次 · {n}", { n: orderedBatches.length })}
+                </button>
                 <SortMenu
                   kind="batch"
                   label={t("导入批次排序")}
@@ -621,7 +714,7 @@ export function Library({ ui }: { ui: Workspace }) {
                   choose={setBatchSort}
                 />
               </div>
-              <div className="flex flex-col gap-1">
+              {batchesOpen && <div className="flex flex-col gap-1">
                 {orderedBatches
                   .filter(
                     (row, index) => more || index < 5 || row.key === batch,
@@ -634,7 +727,7 @@ export function Library({ ui }: { ui: Workspace }) {
                       aria-pressed={batch === row.key}
                       title={row.label + " · " + row.summary}
                       onClick={() =>
-                        setFilter({ ...emptyFilters, batch: row.key })
+                        setFilter({ ...emptyFilters, batch: batch === row.key ? "" : row.key })
                       }
                     >
                       <Clock3 size={14} className="muted shrink-0" />
@@ -650,11 +743,14 @@ export function Library({ ui }: { ui: Workspace }) {
                     {t(more ? "收起" : "展开全部批次")}
                   </button>
                 )}
-              </div>
+              </div>}
             </section>
           )}
           <div className="section-label mt-4 mb-1 flex items-center justify-between">
-            <span>{t("文件夹 · {n}", { n: folders.length })}</span>
+            <button className="library-section-toggle" type="button" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>
+              {foldersOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {t("文件夹 · {n}", { n: folders.length })}
+            </button>
             <SortMenu
               kind="folder"
               label={t("文件夹排序")}
@@ -662,12 +758,12 @@ export function Library({ ui }: { ui: Workspace }) {
               choose={setFolderSort}
             />
           </div>
-          <LibraryFolderTree
+          <div hidden={!foldersOpen}><LibraryFolderTree
             key={source}
             {...folderTree}
             selected={folder}
             choose={(path) => setFilter({ folder: path, batch: "" })}
-          />
+          /></div>
         </div>
       </aside>
       <section
@@ -675,6 +771,8 @@ export function Library({ ui }: { ui: Workspace }) {
         aria-label={t("归档照片")}
       >
         <div className="gallery-toolbar library-toolbar">
+          <GallerySelectAll count={selectedEntries.length} total={visible.length} disabled={batchBusy || loading}
+            select={() => setSelected(visible.map(entry => entry.key))} clear={() => setSelected([])} />
           <div
             className="toolbar-stats flex min-w-0 items-center gap-3 whitespace-nowrap"
             role="status"
@@ -693,6 +791,14 @@ export function Library({ ui }: { ui: Workspace }) {
               />
             )}
           </div>
+          {!selecting && flag === "reject" && hasRejected(visible) && <CleanUpButton disabled={!canRunFileAction} onClick={() => cleanUp(visible)} />}
+          <LibraryViewOptions
+            view={view}
+            setView={setView}
+            grid={grid}
+          />
+        </div>
+        <div className="gallery-toolbar library-filter-toolbar">
           <LibraryControls
             filters={filters}
             update={setFilter}
@@ -702,73 +808,13 @@ export function Library({ ui }: { ui: Workspace }) {
               setMerge(value);
               setSelected([]);
             }}
-            cleanUp={() => cleanUp(visible)}
             exportPhotos={() => exportPhotos(visible, true)}
-            canCleanUp={
-              canRunFileAction && flag === "reject" && hasRejected(visible)
-            }
+            createHdr={() => createHdr(visible)}
+            canHdr={!selecting && canRunFileAction && format === "all" && !!filtered && hasPair(visible)}
             canExport={
               canRunFileAction && flag === "favorite" && visible.length > 0
             }
           />
-          <LibraryViewOptions
-            view={view}
-            setView={setView}
-            thumbnailWidth={thumbnailWidth}
-            setThumbnailWidth={setThumbnailWidth}
-            selecting={selecting}
-            toggleSelection={() => {
-              setSelecting(!selecting);
-              setSelected([]);
-            }}
-          />
-          {selectedBatch && (
-            <div
-              className="library-current-batch"
-              role="region"
-              aria-label={t("当前导入批次")}
-            >
-              <Clock3 size={14} className="muted shrink-0" />
-              <span
-                className="library-batch-label truncate"
-                title={`${t("{label} 导入", { label: selectedBatch.label })} · ${selectedBatch.summary}`}
-              >
-                {t("{label} 导入", { label: selectedBatch.label })}
-              </span>
-              {missing > 0 && (
-                <span
-                  className="library-batch-missing text-[var(--warn)]"
-                  title={`${t(missing === 1 ? "1 个文件未找到" : "{n} 个文件未找到", { n: missing })} · ${t("文件可能已移动或重命名")}`}
-                >
-                  <AlertTriangle size={14} aria-hidden="true" />
-                  <span>
-                    {t(missing === 1 ? "1 个文件未找到" : "{n} 个文件未找到", {
-                      n: missing,
-                    })}
-                  </span>
-                </span>
-              )}
-              <button
-                type="button"
-                className="library-toggle library-batch-history shrink-0"
-                aria-label={t("查看记录")}
-                title={t("查看记录")}
-                onClick={() => ui.locateHistory(selectedBatch.key)}
-              >
-                <History size={13} />
-                <span className="library-button-label">{t("查看记录")}</span>
-              </button>
-              <button
-                type="button"
-                className="icon-btn compact"
-                aria-label={t("退出批次")}
-                title={t("退出批次")}
-                onClick={() => setFilter({ batch: "" })}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          )}
         </div>
         {operationError && (
           <div className="library-error" role="alert">
@@ -784,11 +830,13 @@ export function Library({ ui }: { ui: Workspace }) {
           </div>
         )}
         <VirtualGallery
+          active={ui.tab === "library"}
           key={source + batch}
+          folder={folder}
           groups={error ? [] : groups}
           view={view}
           bodyHeight={54}
-          thumbnailWidth={thumbnailWidth}
+          grid={grid}
           itemKey={(entry) => entry.key}
           renderHeader={(group) => (
             <div className="date-head flex w-full items-center gap-2 px-4">
@@ -808,21 +856,20 @@ export function Library({ ui }: { ui: Workspace }) {
             <LibraryCard
               entry={entry}
               token={data.token}
-              selecting={selecting}
               selected={selectedKeys.has(entry.key)}
-              toggle={() => toggleEntry(entry.key)}
+              toggle={(range) => toggleEntry(entry.key, range)}
               open={() => openFile(entry.cover)}
               openMenu={(event) => openMenu(event, entry)}
             />
           )}
           empty={
-            loading ? (
+            loading || indexingHdr ? (
               <div
                 className="empty-state flex h-full flex-col items-center justify-center gap-3"
                 role="status"
               >
                 <LoaderCircle size={24} className="spin" />
-                <span>{t("正在读取图库")}</span>
+                <span>{t(indexingHdr ? "正在识别 HDR 照片" : "正在读取图库")}</span>
               </div>
             ) : error ? (
               <div
@@ -847,9 +894,7 @@ export function Library({ ui }: { ui: Workspace }) {
                 <FolderOpen size={30} strokeWidth={1} />
                 <span>
                   {t(
-                    selectedBatch && missing === batchPaths.size
-                      ? "原位置找不到本批文件，可能已移动或重命名"
-                      : filtered
+                    filtered
                         ? "没有匹配的照片或视频"
                         : "归档目录暂无照片或视频",
                   )}
@@ -867,7 +912,7 @@ export function Library({ ui }: { ui: Workspace }) {
             )
           }
         />
-        {selecting && (
+        {selecting && selectedEntries.length > 0 && (
           <LibraryBatch
             count={selectedEntries.length}
             editable={editableFiles.length > 0 && !loading}
@@ -876,9 +921,10 @@ export function Library({ ui }: { ui: Workspace }) {
             clearSelection={() => setSelected([])}
             compare={compare}
             apply={editBatch}
-            cleanUp={() => cleanUp(selectedEntries)}
+            removeSelected={() => cleanUp(selectedEntries, true)}
             exportPhotos={() => exportPhotos(selectedEntries)}
-            canCleanUp={canRunFileAction && hasRejected(selectedEntries)}
+            createHdr={() => createHdr(selectedEntries)}
+            canHdr={canRunFileAction && hasPair(selectedEntries)}
             canExport={canRunFileAction && editableFiles.length > 0}
           />
         )}
@@ -887,14 +933,28 @@ export function Library({ ui }: { ui: Workspace }) {
         <PhotoMenu
           target={menu}
           onClose={() => setMenu(undefined)}
+          onRemoveSelected={selectedEntries.some(entry => entry.cover.id === menu.group)
+            ? () => cleanUp(selectedEntries, true) : undefined}
           onError={(reason) => setFailure({ source, message: reason })}
+          onHdr={(() => {
+            const entry = visible.find(({ cover }) => cover.id === menu.group);
+            if (!entry || !entry.files.some(file => formatOf(file) === "raw") ||
+              !entry.files.some(file => formatOf(file) === "jpg")) return undefined;
+            return () => {
+              setMenu(undefined);
+              createHdr([entry]);
+            };
+          })()}
         />
       )}
       {recycleRequest && (
         <LibraryRecycleDialog
           request={recycleRequest}
           onClose={() => setRecycleRequest(undefined)}
-          onRecycled={() => setRetry((value) => value + 1)}
+          onRecycled={() => {
+            setSelected([]);
+            setRetry(value => value + 1);
+          }}
         />
       )}
       {exportRequest && (
@@ -903,6 +963,7 @@ export function Library({ ui }: { ui: Workspace }) {
           onClose={() => setExportRequest(undefined)}
         />
       )}
+      {video && <VideoPlayer token={data.token} group={video.id} title={video.name} onClose={() => setVideo(undefined)} />}
       {opened && <Viewer {...opened} onClose={() => setOpened(undefined)} />}
     </div>
   );
@@ -911,7 +972,6 @@ export function Library({ ui }: { ui: Workspace }) {
 function LibraryCard({
   entry,
   token,
-  selecting,
   selected,
   toggle,
   open,
@@ -919,9 +979,8 @@ function LibraryCard({
 }: {
   entry: LibraryEntry;
   token: string;
-  selecting: boolean;
   selected: boolean;
-  toggle: () => void;
+  toggle: (range: boolean) => void;
   open: () => void;
   openMenu: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
@@ -946,23 +1005,10 @@ function LibraryCard({
         type="button"
         className="media-open"
         title={`${files.map((file) => file.name).join(" · ")} · ${size(bytes)}${rating ? ` · ${stars}` : ""}${tags.length ? ` · ${tags.join(tagSeparator)}` : ""}`}
-        aria-label={
-          selecting
-            ? t(selected ? "取消选择 {name}" : "选择 {name}", {
-                name: entry.name,
-              })
-            : label
-        }
-        aria-pressed={selecting ? selected : undefined}
-        onClick={(event) => {
-          if (selecting || event.ctrlKey || event.metaKey) toggle();
-          else open();
-        }}
-        onDoubleClick={() => {
-          if (selecting) open();
-        }}
+        aria-label={label}
+        onClick={open}
       >
-        <div className="media-image aspect-[3/2]">
+        <div className="media-image">
           <Thumb
             key={token}
             token={token}
@@ -972,6 +1018,8 @@ function LibraryCard({
           />
           <span className="format-badge library-format">
             {cover.video && <Film size={10} />}
+            {favorite && <Heart className="grid-mark" size={11} fill="var(--favorite)" stroke="var(--favorite)" aria-hidden />}
+            {reject && <X className="grid-mark" size={12} strokeWidth={3} aria-hidden />}
             {files.length > 1 ? "RAW+JPG" : extension(cover.name).toUpperCase()}
           </span>
           <span
@@ -981,11 +1029,6 @@ function LibraryCard({
           >
             {readonly ? <Lock size={12} /> : <LockOpen size={12} />}
           </span>
-          {selecting && (
-            <span aria-hidden="true" className="library-check">
-              {selected && <Check size={13} />}
-            </span>
-          )}
         </div>
         <div className="media-body">
           <span>{entry.name}</span>
@@ -1021,6 +1064,11 @@ function LibraryCard({
           </div>
           <small className="list-detail">{size(bytes)}</small>
         </div>
+      </button>
+      <button type="button" className="media-selection-check" role="checkbox" aria-checked={selected}
+        aria-label={t(selected ? "取消选择 {name}" : "选择 {name}", { name: entry.name })}
+        onClick={event => toggle(event.shiftKey)}>
+        {selected && <Check size={12} strokeWidth={3} />}
       </button>
     </div>
   );

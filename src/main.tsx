@@ -1,3 +1,4 @@
+import { Toast } from "./components/Toast";
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -6,19 +7,23 @@ import { t, useLanguage } from "./i18n";
 import { desktop } from "./types";
 import { ViewerWindow } from "./components/Viewer";
 import { SourceLocks } from "./components/SourceLocks";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, LoaderCircle, X } from "lucide-react";
 import { Welcome } from "./components/Welcome";
 import { TopBar } from "./components/TopBar";
+import { WorkspaceTabs } from "./components/WorkspaceTabs";
 import { Sidebar } from "./components/Sidebar";
+import { useGridColumns } from "./components/VirtualGallery";
 import { Gallery } from "./components/Gallery";
 import { Library } from "./components/Library";
 import { ActionBar } from "./components/ActionBar";
 import { Modals } from "./components/Modals";
+import { CrossCardDialog, HdrQueueDialog } from "./components/HdrDialogs";
 import { useWorkspace } from "./useWorkspace";
 import "./style.css";
 
 function App() {
   const ui = useWorkspace();
+  const grid = useGridColumns();
   const [visited, setVisited] = useState(false);
   useEffect(() => {
     if (ui.tab === "library") setVisited(true);
@@ -55,6 +60,7 @@ function App() {
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-[var(--canvas)] text-[var(--text)] tabular-nums">
       <TopBar ui={ui} />
+      <WorkspaceTabs ui={ui} />
       {(visited || ui.tab === "library") && (
         <div
           className={
@@ -63,7 +69,7 @@ function App() {
               : "hidden"
           }
         >
-          <Library ui={ui} />
+          <Library ui={ui} grid={grid} />
         </div>
       )}
       <div
@@ -72,7 +78,7 @@ function App() {
         }
       >
         <Sidebar ui={ui} />
-        <Gallery ui={ui} />
+        <Gallery ui={ui} grid={grid} />
       </div>
       {ui.tab === "import" && <ActionBar ui={ui} />}
       {ui.notice && !ui.modal && (
@@ -92,14 +98,30 @@ function App() {
           </button>
         </div>
       )}
-      {ui.lockPaths.length ? <SourceLocks ui={ui} /> : <Modals ui={ui} />}
+      {ui.crossRequest ? (
+        <CrossCardDialog names={ui.crossRequest.names} answer={ui.answerCross} />
+      ) : ui.preparing && !ui.running ? (
+        <div role="status" className="absolute inset-0 z-40 flex items-center justify-center bg-black/25">
+          <span className="flex items-center gap-2 rounded-lg bg-[var(--panel)] p-4 text-xs shadow-xl">
+            <LoaderCircle size={15} className="spin" />{t("正在查找可生成的照片")}
+          </span>
+        </div>
+      ) : ui.lockPaths.length ? (
+        <SourceLocks ui={ui} />
+      ) : ui.modal === "hdr-queue" ? (
+        <HdrQueueDialog onFolder={ui.openFolderHdr} queue={ui.hdrQueue} onClose={ui.closeModal} />
+      ) : (
+        <Modals ui={ui} />
+      )}
     </div>
   );
 }
 
 const viewer = desktop && getCurrentWindow().label === "viewer";
+if (viewer) document.documentElement.dataset.theme = "dark";
+
 function LocalizedWindow() {
   useLanguage();
-  return viewer ? <ViewerWindow /> : <App />;
+  return <>{viewer ? <ViewerWindow /> : <App />}<Toast /></>;
 }
 createRoot(document.getElementById("root")!).render(<LocalizedWindow />);

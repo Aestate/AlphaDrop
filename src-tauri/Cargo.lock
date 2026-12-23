@@ -34,10 +34,11 @@ dependencies = [
 
 [[package]]
 name = "alphadrop"
-version = "1.6.2"
+version = "1.12.10"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "cc",
  "chrono",
  "image",
  "jpeg-decoder",

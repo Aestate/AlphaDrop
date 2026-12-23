@@ -1,3 +1,5 @@
+import { TaskProgress, useRemovalProgress } from "./TaskProgress";
+import { toast } from "./Toast";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -10,6 +12,7 @@ import { Toggle } from "./Controls";
 import { Modal } from "./ui/dialog";
 
 export type RecycleRequest = {
+  selected: boolean;
   token: string;
   groups: number[];
   mergedGroups: number[][];
@@ -22,7 +25,7 @@ type RecycleCounts = {
   skippedCount: number;
 };
 type RecyclePreview = RecycleCounts & { confirmation: string };
-type RecycleResult = RecycleCounts & { failedCount: number; error?: string };
+type RecycleResult = RecycleCounts & { undo?: string; failedCount: number; error?: string };
 export type ExportRequest = {
   token: string;
   groups: number[];
@@ -50,6 +53,7 @@ export function LibraryRecycleDialog({
   onClose: () => void;
   onRecycled: () => void;
 }) {
+  const {step, track} = useRemovalProgress();
   const [preview, setPreview] = useState<RecyclePreview>();
   const [result, setResult] = useState<RecycleResult>();
   const [failure, setFailure] = useState("");
@@ -75,11 +79,20 @@ export function LibraryRecycleDialog({
     setBusy(true);
     setFailure("");
     try {
-      const completed = await call<RecycleResult>("recycle_photos", {
-        confirmation: preview.confirmation,
-      });
-      setResult(completed);
+      const completed = await track(preview.confirmation, preview.fileCount, () =>
+        call<RecycleResult>("recycle_photos", { confirmation: preview.confirmation }));
       onRecycled();
+      if ((completed.error || completed.failedCount) && !completed.undo) {
+        setResult(completed);
+      } else {
+        const messages = [t("已将 {n} 个文件移入回收站。", { n: completed.fileCount })];
+        if (completed.protectedFileCount) messages.push(t(request.selected ? "含受保护或收藏文件，已保留 {n} 个文件。" : "已保护，跳过 {n} 个文件。", { n: completed.protectedFileCount }));
+        if (completed.skippedCount) messages.push(t("另跳过 {n} 项。", { n: completed.skippedCount }));
+        onClose();
+        if (completed.failedCount) messages.push(t("{n} 个文件移动失败。", {n: completed.failedCount}));
+        if (completed.error) messages.push(errorText(completed.error));
+        toast(messages.join(" "), undefined, completed.undo, completed.fileCount);
+      }
     } catch (reason: unknown) {
       setFailure(errorText(reason));
       setPreview(undefined);
@@ -91,15 +104,16 @@ export function LibraryRecycleDialog({
   const counts = result ?? preview;
   return (
     <Modal
-      title={t("清理废片")}
+      title={request.selected ? t("删除所选") : t("清理废片")}
       onClose={() => {
         if (!busy) onClose();
       }}
     >
       <div className="library-file-dialog" aria-busy={busy}>
         <div className="library-dialog-details" role="status">
-          {!counts && !failure && <p>{t("正在检查废片…")}</p>}
-          {counts && (
+          {busy && step && <TaskProgress label={t("删除进度")} {...step} />}
+          {!counts && !failure && <p>{request.selected ? t("正在检查照片…") : t("正在检查废片…")}</p>}
+          {counts && !busy && (
             <>
               <p>
                 {t(
@@ -119,7 +133,7 @@ export function LibraryRecycleDialog({
               )}
               {counts.protectedFileCount > 0 && (
                 <p>
-                  {t("已保护，跳过 {n} 个文件。", {
+                  {t(request.selected ? "含受保护或收藏文件，已保留 {n} 个文件。" : "已保护，跳过 {n} 个文件。", {
                     n: counts.protectedFileCount,
                   })}
                 </p>
@@ -188,6 +202,7 @@ export function LibraryExportDialog({
   const [stripExif, setStripExif] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(0);
   const [progress, setProgress] = useState<ExportProgress>();
   const [result, setResult] = useState<ExportResult>();
   const [failure, setFailure] = useState("");
@@ -214,6 +229,7 @@ export function LibraryExportDialog({
     setBusy(true);
     setFailure("");
     setProgress(undefined);
+    setStarted(performance.now());
     let stop: (() => void) | undefined;
     try {
       stop = await listen<ExportProgress>("export-progress", ({ payload }) => {
@@ -224,7 +240,12 @@ export function LibraryExportDialog({
         groups: request.groups,
         options: { directory: directory || null, longEdge, quality, stripExif },
       });
-      setResult(completed);
+      if (completed.cancelled || completed.skipped.length || !completed.exported.length) {
+        setResult(completed);
+      } else {
+        onClose();
+        toast(t("已导出 {n} 张照片。", { n: completed.exported.length }), completed.directory);
+      }
       if (completed.directory && completed.exported.length > 0) {
         try {
           localStorage.setItem(exportDirectoryKey, completed.directory);
@@ -302,6 +323,7 @@ export function LibraryExportDialog({
             </div>
             {!busy && (
               <ExportEstimate
+                key={longEdge + ":" + stripExif}
                 token={request.token}
                 groups={request.groups}
                 longEdge={longEdge}
@@ -312,20 +334,8 @@ export function LibraryExportDialog({
           </fieldset>
         )}
         {busy && (
-          <div className="library-dialog-details" role="status">
-            <progress
-              aria-label={t("导出进度")}
-              max={progress?.total || request.groups.length}
-              value={progress?.done ?? 0}
-            />
-            <p>
-              {t("正在导出 {done}/{total}", {
-                done: progress?.done ?? 0,
-                total: progress?.total ?? request.groups.length,
-              })}
-            </p>
-            {progress?.name && <p className="muted">{progress.name}</p>}
-          </div>
+          <TaskProgress label={t("导出进度")} start={started} done={progress?.done ?? 0}
+            total={progress?.total || request.groups.length} name={progress?.name} />
         )}
         {result && (
           <div className="library-dialog-details" role="status">

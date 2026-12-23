@@ -1,3 +1,5 @@
+import { estimateLabel } from "./TaskProgress";
+import { remainingSeconds } from "../remaining";
 import { t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -6,6 +8,7 @@ import {
   Check,
   RefreshCw,
   History,
+  ListTodo,
   Settings,
   Sun,
   Moon,
@@ -40,13 +43,18 @@ export function TopBar({ ui }: { ui: Workspace }) {
   const manage = () => {
     setOpen(false);
     focusArchiveRoot.current = true;
-    ui.setModal("settings");
+    ui.openSettings("profiles");
   };
   const choose = (id: string) => {
     ui.switchProfile(id);
     setOpen(false);
     trigger.current?.focus();
   };
+  const hdrPending = ui.hdrQueue.status.jobs.filter((job) => job.state === "waiting" || job.state === "running").length;
+  const { processed = 0, paused, deferred, per_minute } = ui.hdrQueue.status;
+  const hdrTotal = processed + hdrPending;
+  const hdrHint = paused ? t("已暂停") : deferred ? t("导入优先") :
+    estimateLabel(remainingSeconds(processed, hdrTotal, 0, per_minute ?? null));
   const shortPath = ui.profile.root
     .replace(/\\/g, "/")
     .split("/")
@@ -174,35 +182,8 @@ export function TopBar({ ui }: { ui: Workspace }) {
           </div>
         )}
       </div>
-      <div
-        role="tablist"
-        aria-label={t("工作区")}
-        className="ml-auto flex shrink-0 rounded-lg border border-[var(--line)] bg-[var(--canvas)] p-0.5"
-      >
-        {(["import", "library"] as const).map((tab) => (
-          <button
-            key={tab}
-            role="tab"
-            aria-selected={ui.tab === tab}
-            disabled={ui.running}
-            className={`whitespace-nowrap rounded-md px-3 py-1 sm:px-5 text-xs transition ${ui.tab === tab ? "bg-[var(--hover)] font-medium shadow-sm" : "muted"}`}
-            onClick={() => ui.setTab(tab)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                const next =
-                  e.currentTarget.nextElementSibling ??
-                  e.currentTarget.previousElementSibling;
-                (next as HTMLButtonElement).focus();
-                (next as HTMLButtonElement).click();
-              }
-            }}
-          >
-            {tab === "import" ? t("导入") : t("查看")}
-          </button>
-        ))}
-      </div>
       <nav
-        className="flex shrink-0 items-center gap-1"
+        className="ml-auto flex shrink-0 items-center gap-1"
         aria-label={t("应用工具")}
       >
         <button
@@ -213,6 +194,18 @@ export function TopBar({ ui }: { ui: Workspace }) {
           onClick={ui.refresh}
         >
           <RefreshCw size={16} />
+        </button>
+        <button
+          className="icon-btn relative"
+          title={t("Ultra HDR 队列") + (hdrPending ? " · " + processed + "/" + hdrTotal + " · " + hdrHint : "")}
+          aria-label={t("Ultra HDR 队列")}
+          disabled={ui.running || !!ui.modal || ui.lockPaths.length > 0}
+          onClick={() => ui.setModal("hdr-queue")}
+        >
+          <ListTodo size={16} />
+          {hdrPending > 0 && <span aria-hidden="true" className="absolute inset-x-1 bottom-0 h-[3px] overflow-hidden rounded-full bg-[var(--line)]">
+            <span className={processed ? "block h-full bg-[var(--primary)]" : "block h-full w-full animate-pulse bg-[var(--muted)]"} style={{width: processed ? processed * 100 / hdrTotal + "%" : undefined}} />
+          </span>}
         </button>
         <button
           className="icon-btn"
@@ -227,7 +220,7 @@ export function TopBar({ ui }: { ui: Workspace }) {
           title={t("设置")}
           aria-label={t("设置")}
           disabled={ui.running || ui.saving}
-          onClick={() => ui.setModal("settings")}
+          onClick={() => ui.openSettings("general")}
         >
           <Settings size={16} />
         </button>
